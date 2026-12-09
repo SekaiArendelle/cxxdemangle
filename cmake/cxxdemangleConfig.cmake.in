@@ -1,0 +1,5 @@
+@PACKAGE_INIT@
+include("${CMAKE_CURRENT_LIST_DIR}/cxxdemangleTargets.cmake")
+include("${CMAKE_CURRENT_LIST_DIR}/cxxdemangleNoExceptions.cmake")
+cxxdemangle_disable_exceptions(cxxdemangle::cxxdemangle)
+check_required_components(cxxdemangle)

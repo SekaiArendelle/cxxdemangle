@@ -1,0 +1,16 @@
+# Focus on correctness and ownership; LLVM-derived AST code retains upstream style.
+Checks: >
+  -*,
+  clang-analyzer-*,
+  bugprone-argument-comment,
+  bugprone-integer-division,
+  bugprone-suspicious-*,
+  cert-dcl03-c,
+  cppcoreguidelines-avoid-non-const-global-variables,
+  performance-inefficient-algorithm,
+  performance-noexcept-move-constructor,
+  clang-analyzer-security.insecureAPI.*
+HeaderFilterRegex: '.*(^|[/\\])include[/\\]cxxdemangle[/\\].*'
+SystemHeaders: false
+WarningsAsErrors: '*'
+FormatStyle: none

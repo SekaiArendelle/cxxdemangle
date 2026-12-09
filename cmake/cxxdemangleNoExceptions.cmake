@@ -1,0 +1,27 @@
+# Applied separately for the source build and each installed-package consumer.
+function(cxxdemangle_disable_exceptions target)
+    if(CMAKE_CXX_COMPILER_ID STREQUAL "MSVC" OR
+       CMAKE_CXX_COMPILER_FRONTEND_VARIANT STREQUAL "MSVC")
+        set(_option /EHs-c-)
+        set(_definition _HAS_EXCEPTIONS=0)
+    elseif(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+        set(_option -fno-exceptions)
+        if(CMAKE_CXX_SIMULATE_ID STREQUAL "MSVC")
+            set(_definition _HAS_EXCEPTIONS=0)
+        endif()
+    else()
+        message(FATAL_ERROR "Unsupported compiler: configure exception disabling for this frontend first")
+    endif()
+    # Do not export options chosen for the producer's compiler. The package
+    # config calls this function again with the consumer's compiler settings.
+    if(ARGV1 STREQUAL "BUILD_INTERFACE")
+        set(_option "$<BUILD_INTERFACE:${_option}>")
+        if(_definition)
+            set(_definition "$<BUILD_INTERFACE:${_definition}>")
+        endif()
+    endif()
+    target_compile_options(${target} INTERFACE "${_option}")
+    if(_definition)
+        target_compile_definitions(${target} INTERFACE "${_definition}")
+    endif()
+endfunction()
