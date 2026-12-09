@@ -7,6 +7,7 @@
 #include <string>
 #include <string_view>
 #include <type_traits>
+#include <typeinfo>
 #include <ostream>
 
 #if defined(__cpp_exceptions) || defined(_CPPUNWIND)
@@ -52,6 +53,15 @@ TEST_CASE("string_view overload respects the view boundary and returns owning st
     auto const bytes = ::std::string{"?add@@YAHHH@Z\0extra", 19};
     CHECK(::cxxdemangle::demangle(::std::string_view{bytes}) == bytes);
     CHECK(::cxxdemangle::demangle(::cxxdemangle::cstring_view{bytes}) == bytes);
+}
+
+TEST_CASE("Itanium typeinfo names and unavailable runtimes") {
+#if !defined(_MSC_VER) && __has_include(<cxxabi.h>)
+    CHECK(::cxxdemangle::demangle(typeid(int).name()) == "int");
+    CHECK(::cxxdemangle::demangle(typeid(void*).name()) == "void*");
+#else
+    CHECK(::cxxdemangle::demangle("_Z3fooi") == "_Z3fooi");
+#endif
 }
 
 TEST_CASE("NUL-terminated Itanium input and sliced input have the same result") {
