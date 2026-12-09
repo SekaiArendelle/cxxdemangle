@@ -33,6 +33,10 @@ TEST_CASE("Microsoft RTTI type names") {
     CHECK(::cxxdemangle::demangle("??_R1A@?0A@EA@Base@@8") == "Base::`RTTI Base Class Descriptor at (0, -1, 0, 64)'");
 }
 
+TEST_CASE("Microsoft ARM64EC hybrid marker") {
+    CHECK(::cxxdemangle::demangle("?add@@$$hYAHHH@Z") == "int __cdecl add(int, int)");
+}
+
 TEST_CASE("Malformed Microsoft calling convention") {
     auto const mangled = std::string_view{"?add@@Y?HHHH@Z"};
     CHECK(::cxxdemangle::demangle(mangled) == mangled);

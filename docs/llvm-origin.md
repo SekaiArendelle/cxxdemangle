@@ -40,8 +40,10 @@ including templates, name and type backreferences, operators, pointer/member
 pointer and array types, calling conventions, qualifiers, `noexcept`, RTTI,
 tables, thunks, and encoded string literals. The pinned upstream implementation
 leaves MD5 names opaque and does not implement `typeof` or UDT-returning special
-intrinsics; this port retains those limitations. ARM64EC hybrid markers are not
-accepted by this pinned parser and fall back unchanged.
+intrinsics; this port retains those limitations. The parser accepts the `$$h` hybrid
+marker in the position supported by this pinned grammar, but this limited handling
+is not a promise of general ARM64EC support. Other ARM64EC forms may fall back
+unchanged.
 
 Exact test fixtures are imported from the pinned LLVM demangler tests and
 checked against that revision's `llvm-undname`. Regeneration and fixture source

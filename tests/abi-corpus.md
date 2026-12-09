@@ -79,8 +79,7 @@ of the positive corpus. Mutations can still be valid names, so only safety is
 asserted for arbitrary mutations; known invalid fixtures, embedded NULs and
 appended junk have exact unchanged expectations. Standalone nested-pointer examples at depths 300 and 1024, plus a 1 MiB unfinished name, exercise graceful
 rejection without relying on private parser limits. The pinned ms-* files contain
-no ARM64EC marker examples; the known `$$h` form is covered as an unchanged
-malformed input.
+no ARM64EC marker examples; a malformed `$$h` form is covered as unchanged, and a valid marker position is covered separately.
 
 ## Regeneration
 
