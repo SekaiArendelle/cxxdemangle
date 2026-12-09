@@ -631,7 +631,10 @@ inline VariableSymbolNode* Demangler::demangleRttiBaseClassDescriptorNode(NodeSt
 
     VariableSymbolNode* VSN = Arena.make<VariableSymbolNode>();
     VSN->Name = demangleNameScopeChain(MangledName, RBCDN);
-    consumeFront(MangledName, '8');
+    if (!consumeFront(MangledName, '8')) {
+        Error = true;
+        return nullptr;
+    }
     return VSN;
 }
 

@@ -12,8 +12,8 @@
 #include <string_view>
 
 TEST_CASE("Microsoft parser rejects malformed and over-budget input") {
-    std::array<std::string_view, 9> malformed{"?",   "??",  "?foo@@Y", "?foo@@YAHHH@", "?foo@@YAHHH@Z$",
-                                              "??@", ".?A", ".???",    "?foo@@$$h"};
+    std::array<std::string_view, 10> malformed{"?",   "??",  "?foo@@Y", "?foo@@YAHHH@", "?foo@@YAHHH@Z$",
+                                               "??@", ".?A", ".???",    "?foo@@$$h",    "??_R1A@?0A@EA@Base@@"};
     for (auto const input : malformed) {
         CAPTURE(input);
         CHECK(::cxxdemangle::demangle(input) == input);

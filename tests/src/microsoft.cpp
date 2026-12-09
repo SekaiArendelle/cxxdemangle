@@ -30,6 +30,7 @@ TEST_CASE("Microsoft RTTI type names") {
     CHECK(::cxxdemangle::demangle(".H") == "int `RTTI Type Descriptor Name'");
     CHECK(::cxxdemangle::demangle(".X") == "void `RTTI Type Descriptor Name'");
     CHECK(::cxxdemangle::demangle(".PEAH") == "int *`RTTI Type Descriptor Name'");
+    CHECK(::cxxdemangle::demangle("??_R1A@?0A@EA@Base@@8") == "Base::`RTTI Base Class Descriptor at (0, -1, 0, 64)'");
 }
 
 TEST_CASE("Malformed Microsoft calling convention") {
