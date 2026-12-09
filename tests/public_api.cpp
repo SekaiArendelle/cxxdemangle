@@ -1,0 +1,69 @@
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+#include <cxxdemangle/cxxdemangle.hpp>
+#include <cxxdemangle.hpp>
+#include <doctest/doctest.h>
+
+#include <concepts>
+#include <string>
+#include <string_view>
+#include <type_traits>
+#include <ostream>
+
+#if defined(__cpp_exceptions) || defined(_CPPUNWIND)
+    #error "Library tests must be compiled with C++ exceptions disabled"
+#endif
+
+static_assert(noexcept(::cxxdemangle::demangle(::std::string_view{})));
+static_assert(noexcept(::cxxdemangle::demangle(::cxxdemangle::cstring_view{})));
+static_assert(noexcept(::cxxdemangle::demangle("?add@@YAHHH@Z")));
+static_assert(::std::same_as<decltype(::cxxdemangle::demangle(::std::string_view{})), ::std::string>);
+static_assert(!::std::constructible_from<::cxxdemangle::cstring_view, ::std::string&&>);
+static_assert(!::std::constructible_from<::cxxdemangle::cstring_view, ::std::string const&&>);
+static_assert(!::std::constructible_from<::cxxdemangle::cstring_view, ::std::string_view>);
+static_assert(::std::same_as<decltype(::cxxdemangle::demangle(::std::string{})), ::std::string>);
+static_assert(::cxxdemangle::cstring_view{}.c_str()[0] == '\0');
+static_assert(::cxxdemangle::cstring_view{"abc"}.size() == 3);
+
+TEST_CASE("cstring_view retains a valid NUL-terminated backing store") {
+    auto const empty = ::cxxdemangle::cstring_view{};
+    CHECK(empty.empty());
+    CHECK(empty.data()[empty.size()] == '\0');
+    CHECK(::cxxdemangle::demangle(empty).empty());
+    CHECK(::cxxdemangle::demangle(nullptr).empty());
+
+    auto const storage = ::std::string{"?add@@YAHHH@Z"};
+    auto const name = ::cxxdemangle::cstring_view{storage};
+    CHECK(name.data() == storage.data());
+    CHECK(name.view() == storage);
+    CHECK(name.data()[name.size()] == '\0');
+    CHECK(::cxxdemangle::demangle(name) == "int __cdecl add(int, int)");
+    CHECK(::cxxdemangle::demangle(storage) == "int __cdecl add(int, int)");
+    CHECK(::cxxdemangle::demangle(::std::string{"?add@@YAHHH@Z"}) == "int __cdecl add(int, int)");
+}
+
+TEST_CASE("string_view overload respects the view boundary and returns owning storage") {
+    auto storage = ::std::string{"?add@@YAHHH@Ztrailing"};
+    auto result =
+        ::cxxdemangle::demangle(::std::string_view{storage}.substr(0, ::std::string_view{"?add@@YAHHH@Z"}.size()));
+    CHECK(result == "int __cdecl add(int, int)");
+    storage.assign("overwritten");
+    CHECK(result == "int __cdecl add(int, int)");
+
+    auto const bytes = ::std::string{"?add@@YAHHH@Z\0extra", 19};
+    CHECK(::cxxdemangle::demangle(::std::string_view{bytes}) == bytes);
+    CHECK(::cxxdemangle::demangle(::cxxdemangle::cstring_view{bytes}) == bytes);
+}
+
+TEST_CASE("NUL-terminated Itanium input and sliced input have the same result") {
+    auto const terminated = ::std::string{"_Z3fooi"};
+    auto const sliced = ::std::string_view{"_Z3fooiextra"}.substr(0, 7);
+#if !defined(_MSC_VER) && __has_include(<cxxabi.h>)
+    auto const expected = ::std::string{"foo(int)"};
+#else
+    auto const expected = terminated;
+#endif
+    CHECK(::cxxdemangle::demangle(::cxxdemangle::cstring_view{terminated}) == expected);
+    CHECK(::cxxdemangle::demangle(terminated.c_str()) == expected);
+    CHECK(::cxxdemangle::demangle(sliced) == expected);
+    CHECK(::cxxdemangle::demangle(::cxxdemangle::cstring_view{"a normal name"}) == "a normal name");
+}

@@ -23,5 +23,5 @@ without sanitizers. Sanitizer diagnostics fail the test process. On Windows, put
 the matching compiler runtime DLL directories first in `PATH` (including the
 Clang ASan runtime directory for AddressSanitizer builds).
 
-The test executable initially provides the runner; ABI cases are added with the
-library implementation. Cross-translation-unit tests verify header-only linkage.
+The test executable provides the complete public, Microsoft ABI corpus, malformed-input,
+Itanium, and cross-translation-unit coverage described above.

@@ -2,7 +2,8 @@ add_library(cxxdemangle_doctest INTERFACE)
 target_include_directories(cxxdemangle_doctest SYSTEM INTERFACE
     "${CMAKE_CURRENT_SOURCE_DIR}/vendor")
 
-add_executable(cxxdemangle_tests main.cpp)
+file(GLOB cxxdemangle_test_cases CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/src/*.cpp")
+add_executable(cxxdemangle_tests main.cpp public_api.cpp ${cxxdemangle_test_cases})
 target_link_libraries(cxxdemangle_tests PRIVATE cxxdemangle::cxxdemangle cxxdemangle_doctest)
 set_target_properties(cxxdemangle_tests PROPERTIES CXX_EXTENSIONS OFF)
 target_compile_definitions(cxxdemangle_tests PRIVATE DOCTEST_CONFIG_NO_EXCEPTIONS)

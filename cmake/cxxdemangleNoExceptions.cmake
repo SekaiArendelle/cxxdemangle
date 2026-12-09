@@ -1,5 +1,6 @@
 # Applied separately for the source build and each installed-package consumer.
 function(cxxdemangle_disable_exceptions target)
+    set(_definition "")
     if(CMAKE_CXX_COMPILER_ID STREQUAL "MSVC" OR
        CMAKE_CXX_COMPILER_FRONTEND_VARIANT STREQUAL "MSVC")
         set(_option /EHs-c-)

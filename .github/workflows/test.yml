@@ -23,6 +23,10 @@ jobs:
       - run: cmake -S . -B build -G Ninja -DCMAKE_CXX_COMPILER=${{ matrix.compiler }} -DCMAKE_BUILD_TYPE=Release
       - run: cmake --build build
       - run: ctest --test-dir build --output-on-failure
+      - run: cmake --install build --prefix "${{ github.workspace }}/build-install"
+      - run: cmake -S tests/consumer -B build-consumer -G Ninja -DCMAKE_CXX_COMPILER=${{ matrix.compiler }} -DCMAKE_PREFIX_PATH="${{ github.workspace }}/build-install"
+      - run: cmake --build build-consumer
+      - run: ctest --test-dir build-consumer --output-on-failure
   analysis:
     runs-on: ubuntu-latest
     steps:
