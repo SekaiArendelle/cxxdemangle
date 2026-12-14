@@ -5,7 +5,6 @@
 #include "detail/microsoft.hpp"
 
 #include <cstdlib>
-#include <memory>
 #include <string>
 #include <string_view>
 
@@ -17,16 +16,24 @@ namespace cxxdemangle {
 
 namespace detail {
 #if !defined(_MSC_VER) && __has_include(<cxxabi.h>)
-struct cxa_buffer_deleter {
-    void operator()(char* buffer) const noexcept {
-        ::std::free(buffer);
+struct cxa_buffer_guard {
+    char* const data;
+
+    explicit cxa_buffer_guard(::cxxdemangle::cstring_view name) noexcept
+        : data{::__cxxabiv1::__cxa_demangle(name.c_str(), nullptr, nullptr, nullptr)} {
+    }
+
+    cxa_buffer_guard(cxa_buffer_guard const&) = delete;
+    auto operator=(cxa_buffer_guard const&) -> cxa_buffer_guard& = delete;
+
+    ~cxa_buffer_guard() noexcept {
+        ::std::free(data);
     }
 };
 
 [[nodiscard]] inline auto demangle_itanium(::cxxdemangle::cstring_view name) noexcept -> ::std::string {
-    auto const buffer = ::std::unique_ptr<char, cxa_buffer_deleter>{
-        ::__cxxabiv1::__cxa_demangle(name.c_str(), nullptr, nullptr, nullptr)};
-    return buffer ? ::std::string{buffer.get()} : ::std::string{name.view()};
+    auto const buffer = cxa_buffer_guard{name};
+    return buffer.data ? ::std::string{buffer.data} : ::std::string{name.view()};
 }
 
 [[nodiscard]] inline auto demangle_itanium(::std::string_view name) noexcept -> ::std::string {

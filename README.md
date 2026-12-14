@@ -56,9 +56,8 @@ returned unchanged.
 Compile with C++ exceptions disabled. If `__cxa_demangle` returns null for any
 reason, including allocation failure, the library returns the original input.
 Allocation failure in standard containers or strings, including the returned
-string, terminates the program. Standard-library strings, vectors, deques, and
-smart pointers provide all storage; no custom container is needed for the
-supported exceptions-disabled toolchains. The implementation performs no I/O,
+string, terminates the program. A local RAII guard frees the ABI buffer after
+copying the decoded name into the returned string. The implementation performs no I/O,
 uses no global mutable state, and does not require RTTI or a link to LLVM,
 DbgHelp, or a platform demangling DLL.
 
