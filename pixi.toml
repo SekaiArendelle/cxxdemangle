@@ -17,13 +17,11 @@ python = "*"
 CXXDEMANGLE_CXX = "$CONDA_PREFIX/bin/clang++"
 CXXDEMANGLE_CLANG_FORMAT = "$CONDA_PREFIX/bin/clang-format"
 CXXDEMANGLE_CLANG_TIDY = "$CONDA_PREFIX/bin/clang-tidy"
-CXXDEMANGLE_BUILD_DIR = "build-pixi-clang"
 
 [feature.clang.target.win-64.activation.env]
 CXXDEMANGLE_CXX = "%CONDA_PREFIX%\\Library\\bin\\clang++.exe"
 CXXDEMANGLE_CLANG_FORMAT = "%CONDA_PREFIX%\\Library\\bin\\clang-format.exe"
 CXXDEMANGLE_CLANG_TIDY = "%CONDA_PREFIX%\\Library\\bin\\clang-tidy.exe"
-CXXDEMANGLE_BUILD_DIR = "%PIXI_PROJECT_ROOT%\\build-pixi-clang"
 
 [feature.clang.target.linux.activation.env]
 CXXFLAGS = "$CXXFLAGS --gcc-toolchain=\"$CONDA_PREFIX\""
@@ -33,32 +31,28 @@ gxx = "*"
 
 [feature.gcc.activation.env]
 CXXDEMANGLE_CXX = "$CONDA_PREFIX/bin/g++"
-CXXDEMANGLE_BUILD_DIR = "build-pixi-gcc"
 
 [feature.gcc.target.win-64.activation.env]
 CXXDEMANGLE_CXX = "%CONDA_PREFIX%\\Library\\bin\\g++.exe"
-CXXDEMANGLE_BUILD_DIR = "%PIXI_PROJECT_ROOT%\\build-pixi-gcc"
 
 [feature.gcc.target.linux-64.activation.env]
 CXXDEMANGLE_CXX = "$CONDA_PREFIX/bin/x86_64-conda-linux-gnu-g++"
-CXXDEMANGLE_BUILD_DIR = "$PIXI_PROJECT_ROOT/build-pixi-gcc"
 
 [feature.gcc.target.linux-aarch64.activation.env]
 CXXDEMANGLE_CXX = "$CONDA_PREFIX/bin/aarch64-conda-linux-gnu-g++"
-CXXDEMANGLE_BUILD_DIR = "$PIXI_PROJECT_ROOT/build-pixi-gcc"
 
 [tasks.configure]
 description = "Configure the project with the selected C++ compiler"
-cmd = "cmake -S . -B \"$CXXDEMANGLE_BUILD_DIR\" -G Ninja -DCMAKE_CXX_COMPILER=\"$CXXDEMANGLE_CXX\" -DCMAKE_BUILD_TYPE=Debug -DCXXDEMANGLE_BUILD_TESTS=ON"
+cmd = "cmake -S . -B \"build-pixi-$PIXI_ENVIRONMENT_NAME\" -G Ninja -DCMAKE_CXX_COMPILER=\"$CXXDEMANGLE_CXX\" -DCMAKE_BUILD_TYPE=Debug -DCXXDEMANGLE_BUILD_TESTS=ON"
 
 [tasks.build]
 description = "Build the project"
-cmd = "cmake --build \"$CXXDEMANGLE_BUILD_DIR\""
+cmd = "cmake --build \"build-pixi-$PIXI_ENVIRONMENT_NAME\""
 depends-on = ["configure"]
 
 [tasks.test]
 description = "Build and run the test suite"
-cmd = "ctest --test-dir \"$CXXDEMANGLE_BUILD_DIR\" --output-on-failure --no-tests=error"
+cmd = "ctest --test-dir \"build-pixi-$PIXI_ENVIRONMENT_NAME\" --output-on-failure --no-tests=error"
 depends-on = ["build"]
 
 [feature.clang.tasks.format]
@@ -67,8 +61,8 @@ cmd = "python scripts/check.py format --check --tool \"$CXXDEMANGLE_CLANG_FORMAT
 
 [feature.clang.tasks.tidy]
 description = "Run clang-tidy using the compile database"
-cmd = "python scripts/check.py tidy --build-dir \"$CXXDEMANGLE_BUILD_DIR\" --tool \"$CXXDEMANGLE_CLANG_TIDY\""
-depends-on = ["build"]
+cmd = "python scripts/check.py tidy --build-dir \"build-pixi-$PIXI_ENVIRONMENT_NAME\" --tool \"$CXXDEMANGLE_CLANG_TIDY\""
+depends-on = ["configure"]
 
 [environments]
 default = ["clang"]

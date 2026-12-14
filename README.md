@@ -112,8 +112,8 @@ pixi run format
 pixi run tidy
 ```
 
-Run `pixi run -e gcc test` to test with GCC. Each compiler uses a separate
-build directory.
+Run `pixi run -e gcc test` to test with GCC. Each Pixi environment uses its own
+`build-pixi-<environment>` directory.
 
 See [AGENTS.md](AGENTS.md) for conventions and [tests/README.md](tests/README.md)
 for toolchain, sanitizer, and test details. LLVM-derived code is licensed
