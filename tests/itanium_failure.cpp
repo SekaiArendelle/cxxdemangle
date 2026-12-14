@@ -19,10 +19,10 @@ extern "C" char* __wrap___cxa_demangle(char const*, char*, ::std::size_t*, int* 
 int main() {
     auto const name = ::cxxdemangle::cstring_view{"_Z3fooi"};
     auto const slice = ::std::string_view{"_Z3fooi.extra"}.substr(0, name.view().size());
-    if (::cxxdemangle::demangle(name) != name.view() || calls != 1) {
+    if (::cxxdemangle::demangle_symbol(name) != name.view() || calls != 1) {
         return 1;
     }
-    if (::cxxdemangle::demangle(slice) != slice || calls != 2) {
+    if (::cxxdemangle::demangle_symbol(slice) != slice || calls != 2) {
         return 1;
     }
 

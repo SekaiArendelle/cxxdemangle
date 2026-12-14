@@ -6,5 +6,5 @@
 #endif
 
 int main() {
-    return ::cxxdemangle::demangle("?add@@YAHHH@Z") == "int __cdecl add(int, int)" ? 0 : 1;
+    return ::cxxdemangle::demangle_symbol("?add@@YAHHH@Z") == "int __cdecl add(int, int)" ? 0 : 1;
 }

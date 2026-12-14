@@ -4,5 +4,5 @@
 #include <string>
 
 [[nodiscard]] auto odr_demangle_from_other_translation_unit() noexcept -> std::string {
-    return ::cxxdemangle::demangle("?add@@YAHHH@Z");
+    return ::cxxdemangle::demangle_symbol("?add@@YAHHH@Z");
 }

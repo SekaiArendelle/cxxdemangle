@@ -10,18 +10,18 @@ symbols and type encodings use the host ABI runtime's `__cxa_demangle` when
 #include <string>
 #include <string_view>
 
-auto name = cxxdemangle::demangle("?add@@YAHHH@Z");
+auto name = cxxdemangle::demangle_symbol("?add@@YAHHH@Z");
 // "int __cdecl add(int, int)"
 
 auto storage = std::string{"_Z3fooi"};
-auto direct = cxxdemangle::demangle(cxxdemangle::cstring_view{storage});
+auto direct = cxxdemangle::demangle_symbol(cxxdemangle::cstring_view{storage});
 // "foo(int)" when __cxa_demangle is available; otherwise "_Z3fooi".
 
-auto sliced = cxxdemangle::demangle(std::string_view{"?add@@YAHHH@Zextra"}.substr(0, std::string_view{"?add@@YAHHH@Z"}.size()));
+auto sliced = cxxdemangle::demangle_symbol(std::string_view{"?add@@YAHHH@Zextra"}.substr(0, std::string_view{"?add@@YAHHH@Z"}.size()));
 // The view need not be NUL-terminated.
 ```
 
-Use `demangle` for Microsoft (`?`) and Itanium (`_Z`) symbols. A C symbol such as
+Use `demangle_symbol` for Microsoft (`?`) and Itanium (`_Z`) symbols. A C symbol such as
 `i` stays unchanged. For type names, migrate calls to `demangle_type`. It accepts
 Microsoft RTTI raw names (`.` prefix, from `type_info::raw_name()`) and Itanium
 type encodings (from `type_info::name()`). For example, `demangle_type("i")`
@@ -31,9 +31,9 @@ to the other category.
 The overloads return an owning `std::string` and are `[[nodiscard]]` and `noexcept`:
 
 ```cpp
-std::string cxxdemangle::demangle(std::string_view) noexcept;
-std::string cxxdemangle::demangle(cxxdemangle::cstring_view) noexcept;
-std::string cxxdemangle::demangle(char const*) noexcept;
+std::string cxxdemangle::demangle_symbol(std::string_view) noexcept;
+std::string cxxdemangle::demangle_symbol(cxxdemangle::cstring_view) noexcept;
+std::string cxxdemangle::demangle_symbol(char const*) noexcept;
 
 std::string cxxdemangle::demangle_type(std::string_view) noexcept;
 std::string cxxdemangle::demangle_type(cxxdemangle::cstring_view) noexcept;

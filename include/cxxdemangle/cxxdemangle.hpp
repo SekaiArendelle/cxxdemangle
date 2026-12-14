@@ -49,17 +49,17 @@ template<typename View>
 } // namespace detail
 
 /// Decode a Microsoft (?) or Itanium (_Z) symbol. Other inputs are returned unchanged.
-[[nodiscard]] inline auto demangle(::std::string_view name) noexcept -> ::std::string {
+[[nodiscard]] inline auto demangle_symbol(::std::string_view name) noexcept -> ::std::string {
     return ::cxxdemangle::detail::demangle_symbol(name);
 }
 
 /// Avoid the Itanium input copy for NUL-terminated storage.
-[[nodiscard]] inline auto demangle(::cxxdemangle::cstring_view name) noexcept -> ::std::string {
+[[nodiscard]] inline auto demangle_symbol(::cxxdemangle::cstring_view name) noexcept -> ::std::string {
     return ::cxxdemangle::detail::demangle_symbol(name);
 }
 
-[[nodiscard]] inline auto demangle(char const* name) noexcept -> ::std::string {
-    return ::cxxdemangle::demangle(::cxxdemangle::cstring_view{name});
+[[nodiscard]] inline auto demangle_symbol(char const* name) noexcept -> ::std::string {
+    return ::cxxdemangle::demangle_symbol(::cxxdemangle::cstring_view{name});
 }
 
 /// Decode a Microsoft RTTI raw name (.) or an Itanium type encoding. Symbols pass through unchanged.

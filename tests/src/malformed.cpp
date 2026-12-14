@@ -16,7 +16,7 @@ TEST_CASE("Microsoft parser rejects malformed and over-budget input") {
                                                "??@", ".?A", ".???",    "?foo@@$$h",    "??_R1A@?0A@EA@Base@@"};
     for (auto const input : malformed) {
         CAPTURE(input);
-        CHECK(::cxxdemangle::demangle(input) == input);
+        CHECK(::cxxdemangle::demangle_symbol(input) == input);
         if (input.starts_with('.')) {
             CHECK(::cxxdemangle::demangle_type(input) == input);
         }
@@ -24,7 +24,7 @@ TEST_CASE("Microsoft parser rejects malformed and over-budget input") {
 
     auto oversized = std::string(64 * 1024 + 1, 'x');
     oversized.front() = '?';
-    CHECK(::cxxdemangle::demangle(std::string_view{oversized}) == oversized);
+    CHECK(::cxxdemangle::demangle_symbol(std::string_view{oversized}) == oversized);
 
     oversized.front() = '.';
     CHECK(::cxxdemangle::demangle_type(oversized) == oversized);
@@ -33,15 +33,15 @@ TEST_CASE("Microsoft parser rejects malformed and over-budget input") {
     auto nested = std::string{"?f@@YAX"};
     nested.append(300, 'P');
     nested += "X@Z";
-    CHECK(::cxxdemangle::demangle(nested) == nested);
+    CHECK(::cxxdemangle::demangle_symbol(nested) == nested);
 
     auto deeplyNested = std::string{"?f@@YAX"};
     deeplyNested.append(1024, 'P');
     deeplyNested += "X@Z";
-    CHECK(::cxxdemangle::demangle(deeplyNested) == deeplyNested);
+    CHECK(::cxxdemangle::demangle_symbol(deeplyNested) == deeplyNested);
 
     auto unfinished = std::string(1024 * 1024, '?');
-    CHECK(::cxxdemangle::demangle(unfinished) == unfinished);
+    CHECK(::cxxdemangle::demangle_symbol(unfinished) == unfinished);
 }
 
 TEST_CASE("Incomplete Itanium type encodings pass through unchanged") {
@@ -51,7 +51,7 @@ TEST_CASE("Incomplete Itanium type encodings pass through unchanged") {
 
 namespace {
 auto decode(std::string_view input) -> std::string {
-    return input.starts_with('.') ? ::cxxdemangle::demangle_type(input) : ::cxxdemangle::demangle(input);
+    return input.starts_with('.') ? ::cxxdemangle::demangle_type(input) : ::cxxdemangle::demangle_symbol(input);
 }
 } // namespace
 
@@ -75,6 +75,6 @@ TEST_CASE("Microsoft parser survives corpus truncations and mutations") {
 
 TEST_CASE("Microsoft parser tolerates embedded NUL and trailing bytes") {
     auto const embedded = std::string{"?add@@YAHHH@Z\0tail", 19};
-    CHECK(::cxxdemangle::demangle(std::string_view{embedded}) == embedded);
-    CHECK(::cxxdemangle::demangle("?add@@YAHHH@Ztail") == "?add@@YAHHH@Ztail");
+    CHECK(::cxxdemangle::demangle_symbol(std::string_view{embedded}) == embedded);
+    CHECK(::cxxdemangle::demangle_symbol("?add@@YAHHH@Ztail") == "?add@@YAHHH@Ztail");
 }
