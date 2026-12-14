@@ -2,45 +2,15 @@
 #pragma once
 
 #include "cstring_view.hpp"
+#include "detail/itanium.hpp"
 #include "detail/microsoft.hpp"
 
-#include <cstdlib>
 #include <string>
 #include <string_view>
-
-#if !defined(_MSC_VER) && __has_include(<cxxabi.h>)
-    #include <cxxabi.h>
-#endif
 
 namespace cxxdemangle {
 
 namespace detail {
-#if !defined(_MSC_VER) && __has_include(<cxxabi.h>)
-struct cxa_buffer_guard {
-    char* const data;
-
-    explicit cxa_buffer_guard(::cxxdemangle::cstring_view name) noexcept
-        : data{::abi::__cxa_demangle(name.c_str(), nullptr, nullptr, nullptr)} {
-    }
-
-    cxa_buffer_guard(cxa_buffer_guard const&) = delete;
-    auto operator=(cxa_buffer_guard const&) -> cxa_buffer_guard& = delete;
-
-    ~cxa_buffer_guard() noexcept {
-        ::std::free(data);
-    }
-};
-
-[[nodiscard]] inline auto demangle_itanium(::cxxdemangle::cstring_view name) noexcept -> ::std::string {
-    auto const buffer = cxa_buffer_guard{name};
-    return buffer.data ? ::std::string{buffer.data} : ::std::string{name.view()};
-}
-
-[[nodiscard]] inline auto demangle_itanium(::std::string_view name) noexcept -> ::std::string {
-    auto const terminated = ::std::string{name};
-    return ::cxxdemangle::detail::demangle_itanium(::cxxdemangle::cstring_view{terminated});
-}
-#endif
 
 [[nodiscard]] constexpr auto is_valid_input(::std::string_view name) noexcept -> bool {
     return !name.empty() && name.find('\0') == ::std::string_view::npos;
@@ -55,11 +25,9 @@ template<typename View>
     if (view.starts_with('?')) {
         return ::cxxdemangle::detail::demangle_microsoft(view);
     }
-#if !defined(_MSC_VER) && __has_include(<cxxabi.h>)
     if (view.starts_with("_Z")) {
         return ::cxxdemangle::detail::demangle_itanium(name);
     }
-#endif
     return ::std::string{view};
 }
 
@@ -72,11 +40,9 @@ template<typename View>
     if (view.starts_with('.')) {
         return ::cxxdemangle::detail::demangle_microsoft(view);
     }
-#if !defined(_MSC_VER) && __has_include(<cxxabi.h>)
     if (!view.starts_with('?') && !view.starts_with("_Z")) {
         return ::cxxdemangle::detail::demangle_itanium(name);
     }
-#endif
     return ::std::string{view};
 }
 
