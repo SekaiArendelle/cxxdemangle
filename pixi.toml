@@ -18,6 +18,9 @@ CXXDEMANGLE_CXX = "$CONDA_PREFIX/bin/clang++"
 CXXDEMANGLE_CLANG_FORMAT = "$CONDA_PREFIX/bin/clang-format"
 CXXDEMANGLE_CLANG_TIDY = "$CONDA_PREFIX/bin/clang-tidy"
 
+[feature.clang.target.win-64.dependencies]
+clangxx = ">=22"
+
 [feature.clang.target.win-64.activation.env]
 CXXDEMANGLE_CXX = "%CONDA_PREFIX%\\Library\\bin\\clang++.exe"
 CXXDEMANGLE_CLANG_FORMAT = "%CONDA_PREFIX%\\Library\\bin\\clang-format.exe"

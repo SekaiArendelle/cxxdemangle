@@ -1,5 +1,8 @@
 name: test
 on: [push, pull_request]
+permissions:
+  contents: read
+
 jobs:
   test:
     strategy:
@@ -7,36 +10,53 @@ jobs:
       matrix:
         include:
           - os: ubuntu-latest
-            compiler: g++
+            toolchain: gcc
           - os: ubuntu-latest
-            compiler: clang++
+            toolchain: clang
           - os: windows-latest
-            compiler: clang++
+            toolchain: clang
           - os: macos-latest
-            compiler: clang++
+            toolchain: clang
+          - os: macos-latest
+            toolchain: clang
+            compiler: /usr/bin/clang++
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: prefix-dev/setup-pixi@v0.9.4
         with:
-          python-version: '3.x'
-      - run: cmake -S . -B build -G Ninja -DCMAKE_CXX_COMPILER=${{ matrix.compiler }} -DCMAKE_BUILD_TYPE=Release
-      - run: cmake --build build
-      - run: ctest --test-dir build --output-on-failure
-      - run: cmake --install build --prefix "${{ github.workspace }}/build-install"
-      - run: cmake -S tests/consumer -B build-consumer -G Ninja -DCMAKE_CXX_COMPILER=${{ matrix.compiler }} -DCMAKE_PREFIX_PATH="${{ github.workspace }}/build-install"
-      - run: cmake --build build-consumer
-      - run: ctest --test-dir build-consumer --output-on-failure
+          environments: ${{ matrix.toolchain }}
+          locked: true
+          activate-environment: true
+      - name: Build, test and install
+        shell: bash
+        env:
+          COMPILER_OVERRIDE: ${{ matrix.compiler }}
+        run: |
+          export CXX="${COMPILER_OVERRIDE:-$CXXDEMANGLE_CXX}"
+          "$CXX" --version
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+          cmake --build build
+          if [[ "$RUNNER_OS" == Linux ]]; then
+            ctest --test-dir build -N | grep -E 'Test #[0-9]+: cxxdemangle\.itanium_failure$'
+          fi
+          ctest --test-dir build --output-on-failure --no-tests=error
+          cmake --install build --prefix "$PWD/build-install"
+          cmake -S tests/consumer -B build-consumer -G Ninja -DCMAKE_PREFIX_PATH="$PWD/build-install"
+          cmake --build build-consumer
+          ctest --test-dir build-consumer --output-on-failure --no-tests=error
+
   analysis:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: prefix-dev/setup-pixi@v0.9.4
         with:
-          python-version: '3.x'
-      - run: sudo apt-get update && sudo apt-get install -y clang-format clang-tidy ninja-build
-      - run: cmake -S . -B build -G Ninja -DCMAKE_CXX_COMPILER=clang++ -DCXXDEMANGLE_SANITIZERS=address,undefined
+          environments: clang
+          locked: true
+          activate-environment: true
+      - run: cmake -S . -B build -G Ninja -DCMAKE_CXX_COMPILER="$CXXDEMANGLE_CXX" -DCXXDEMANGLE_SANITIZERS=address,undefined
       - run: cmake --build build
-      - run: ctest --test-dir build --output-on-failure
-      - run: python scripts/check.py format --check
-      - run: python scripts/check.py tidy --build-dir build
+      - run: ctest --test-dir build --output-on-failure --no-tests=error
+      - run: python scripts/check.py format --check --tool "$CXXDEMANGLE_CLANG_FORMAT"
+      - run: python scripts/check.py tidy --build-dir build --tool "$CXXDEMANGLE_CLANG_TIDY"
