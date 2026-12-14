@@ -20,7 +20,7 @@ struct cxa_buffer_guard {
     char* const data;
 
     explicit cxa_buffer_guard(::cxxdemangle::cstring_view name) noexcept
-        : data{::__cxxabiv1::__cxa_demangle(name.c_str(), nullptr, nullptr, nullptr)} {
+        : data{::abi::__cxa_demangle(name.c_str(), nullptr, nullptr, nullptr)} {
     }
 
     cxa_buffer_guard(cxa_buffer_guard const&) = delete;
