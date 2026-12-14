@@ -43,8 +43,10 @@ trailing garbage is rejected. Without an Itanium ABI runtime, Itanium input is
 returned unchanged. Raw Itanium type encodings are accepted, so a short input
 such as `i` can decode to `int`.
 
-Compile with C++ exceptions disabled. Parse errors are ordinary return paths;
-allocation failure terminates. Standard-library strings, vectors, deques, and
+Compile with C++ exceptions disabled. If `__cxa_demangle` returns null for any
+reason, including allocation failure, the library returns the original input.
+Allocation failure in standard containers or strings, including the returned
+string, terminates the program. Standard-library strings, vectors, deques, and
 smart pointers provide all storage; no custom container is needed for the
 supported exceptions-disabled toolchains. The implementation performs no I/O,
 uses no global mutable state, and does not require RTTI or a link to LLVM,

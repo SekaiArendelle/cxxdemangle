@@ -21,7 +21,9 @@ Header-only C++23 symbol demangling library. The public API lives in
   introduce external runtime dependencies. Compile the implementation with
   exceptions disabled (`-fno-exceptions`, or the matching MSVC frontend flags).
   Public decoding entry points are `noexcept`; do not use `throw`, `try`, or
-  `catch`. Allocation failure terminates; ordinary parse errors return input.
+  `catch`. Ordinary parse errors and any null result from `__cxa_demangle`
+  return the original input, including when the ABI runtime cannot allocate.
+  Allocation failure in standard containers or strings terminates.
 - Core code is header-only. Make definitions `constexpr` when permitted, otherwise
   `inline` where required for ODR safety. Namespace-scope constants are
   `inline constexpr`.

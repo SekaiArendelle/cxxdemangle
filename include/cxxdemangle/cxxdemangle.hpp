@@ -5,7 +5,6 @@
 #include "detail/microsoft.hpp"
 
 #include <cstdlib>
-#include <exception>
 #include <memory>
 #include <string>
 #include <string_view>
@@ -25,16 +24,9 @@ struct cxa_buffer_deleter {
 };
 
 [[nodiscard]] inline auto demangle_itanium(::cxxdemangle::cstring_view name) noexcept -> ::std::string {
-    auto status = int{};
-    auto buffer = ::std::unique_ptr<char, cxa_buffer_deleter>{
-        ::__cxxabiv1::__cxa_demangle(name.c_str(), nullptr, nullptr, ::std::addressof(status))};
-    if (status == -1) [[unlikely]] {
-        ::std::terminate();
-    }
-    if (status == 0 && buffer) {
-        return ::std::string{buffer.get()};
-    }
-    return ::std::string{name.view()};
+    auto const buffer = ::std::unique_ptr<char, cxa_buffer_deleter>{
+        ::__cxxabiv1::__cxa_demangle(name.c_str(), nullptr, nullptr, nullptr)};
+    return buffer ? ::std::string{buffer.get()} : ::std::string{name.view()};
 }
 } // namespace detail
 #endif
@@ -47,7 +39,9 @@ struct cxa_buffer_deleter {
 ///
 /// Empty, unrecognized, malformed, embedded-NUL, or resource-limited input is
 /// returned byte-for-byte unchanged. The view need not be NUL-terminated.
-/// Allocation failure terminates. Compile with exceptions disabled.
+/// A null result from __cxa_demangle also returns the input unchanged.
+/// Allocation failure in standard containers or strings terminates.
+/// Compile with exceptions disabled.
 /// No I/O or shared mutable state is used.
 [[nodiscard]] inline auto demangle(::std::string_view name) noexcept -> ::std::string {
     if (name.empty() || name.find('\0') != ::std::string_view::npos) {
