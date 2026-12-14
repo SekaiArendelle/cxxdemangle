@@ -10,7 +10,7 @@ Checks: >
   performance-inefficient-algorithm,
   performance-noexcept-move-constructor,
   clang-analyzer-security.insecureAPI.*
-HeaderFilterRegex: '.*(^|[/\\])include[/\\]cxxdemangle[/\\].*'
+HeaderFilterRegex: '.*(^|[/\\])include[/\\]cxxdemangle(\.hpp|[/\\].*)$'
 SystemHeaders: false
 WarningsAsErrors: '*'
 FormatStyle: none

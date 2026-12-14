@@ -35,7 +35,7 @@ def main():
     formatting = actions.add_parser("format", help="Format owned C++ files")
     formatting.add_argument("--check", action="store_true", help="Check without editing")
     formatting.add_argument("--tool", default="clang-format")
-    tidy = actions.add_parser("tidy", help="Analyze each test translation unit")
+    tidy = actions.add_parser("tidy", help="Check library headers through test translation units")
     tidy.add_argument("--build-dir", type=Path, default=ROOT / "build")
     tidy.add_argument("--tool", default="clang-tidy")
     arguments = parser.parse_args()
@@ -62,10 +62,14 @@ def main():
             sources.add(source)
     if not sources:
         raise RuntimeError("No library test translation units found in compile database")
+    # HeaderFilterRegex alone always allows diagnostics in the main test file.
+    # --line-filter matches suffixes. HeaderFilterRegex limits .hpp files to the library.
+    line_filter = '--line-filter=[{"name":".hpp"}]'
     result = 0
     for source in sorted(sources):
         completed = subprocess.run(
-            [executable, str(source), "-p", str(build_dir)], cwd=ROOT
+            [executable, str(source), "-p", str(build_dir), line_filter],
+            cwd=ROOT,
         )
         if completed.returncode != 0:
             result = 1
