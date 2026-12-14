@@ -101,6 +101,20 @@ python scripts/check.py format --check
 python scripts/check.py tidy --build-dir build
 ```
 
+Pixi can provision CMake, Ninja, Python, Clang/LLVM tools, and GCC from
+conda-forge. On Windows, Clang also needs MSVC Build Tools and the Windows SDK.
+Run these commands in a developer shell to test with Clang and check the code.
+
+```sh
+pixi install
+pixi run test
+pixi run format
+pixi run tidy
+```
+
+Run `pixi run -e gcc test` to test with GCC. Each compiler uses a separate
+build directory.
+
 See [AGENTS.md](AGENTS.md) for conventions and [tests/README.md](tests/README.md)
 for toolchain, sanitizer, and test details. LLVM-derived code is licensed
 Apache-2.0 WITH LLVM-exception; provenance and adaptation details are in
