@@ -22,5 +22,14 @@ int main() {
     if (::cxxdemangle::demangle(name) != name.view() || calls != 1) {
         return 1;
     }
-    return ::cxxdemangle::demangle(slice) == slice && calls == 2 ? 0 : 1;
+    if (::cxxdemangle::demangle(slice) != slice || calls != 2) {
+        return 1;
+    }
+
+    auto const type = ::cxxdemangle::cstring_view{"Pi"};
+    auto const type_slice = ::std::string_view{"Pi.extra"}.substr(0, type.size());
+    if (::cxxdemangle::demangle_type(type) != type.view() || calls != 3) {
+        return 1;
+    }
+    return ::cxxdemangle::demangle_type(type_slice) == type_slice && calls == 4 ? 0 : 1;
 }

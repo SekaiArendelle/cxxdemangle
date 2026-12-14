@@ -17,11 +17,18 @@ TEST_CASE("Microsoft parser rejects malformed and over-budget input") {
     for (auto const input : malformed) {
         CAPTURE(input);
         CHECK(::cxxdemangle::demangle(input) == input);
+        if (input.starts_with('.')) {
+            CHECK(::cxxdemangle::demangle_type(input) == input);
+        }
     }
 
     auto oversized = std::string(64 * 1024 + 1, 'x');
     oversized.front() = '?';
     CHECK(::cxxdemangle::demangle(std::string_view{oversized}) == oversized);
+
+    oversized.front() = '.';
+    CHECK(::cxxdemangle::demangle_type(oversized) == oversized);
+    CHECK(::cxxdemangle::demangle_type(".Htail") == ".Htail");
 
     auto nested = std::string{"?f@@YAX"};
     nested.append(300, 'P');
@@ -37,11 +44,22 @@ TEST_CASE("Microsoft parser rejects malformed and over-budget input") {
     CHECK(::cxxdemangle::demangle(unfinished) == unfinished);
 }
 
+TEST_CASE("Incomplete Itanium type encodings pass through unchanged") {
+    CHECK(::cxxdemangle::demangle_type("P") == "P");
+    CHECK(::cxxdemangle::demangle_type("N3Foo") == "N3Foo");
+}
+
+namespace {
+auto decode(std::string_view input) -> std::string {
+    return input.starts_with('.') ? ::cxxdemangle::demangle_type(input) : ::cxxdemangle::demangle(input);
+}
+} // namespace
+
 TEST_CASE("Microsoft parser survives corpus truncations and mutations") {
     std::uint32_t state = 0x71ab34e8U;
     for (auto const& fixture : cxxdemangle_test_data::microsoft_default) {
         for (std::size_t length = 0; length <= fixture.mangled.size(); ++length)
-            (void)::cxxdemangle::demangle(fixture.mangled.substr(0, length));
+            (void)decode(fixture.mangled.substr(0, length));
 
         for (unsigned mutation = 0; mutation != 4; ++mutation) {
             std::string input{fixture.mangled};
@@ -50,7 +68,7 @@ TEST_CASE("Microsoft parser survives corpus truncations and mutations") {
             state ^= state << 5;
             if (!input.empty())
                 input[state % input.size()] = static_cast<char>(state >> 24);
-            (void)::cxxdemangle::demangle(std::string_view{input});
+            (void)decode(std::string_view{input});
         }
     }
 }

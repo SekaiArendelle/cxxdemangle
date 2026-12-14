@@ -21,12 +21,23 @@ auto sliced = cxxdemangle::demangle(std::string_view{"?add@@YAHHH@Zextra"}.subst
 // The view need not be NUL-terminated.
 ```
 
+Use `demangle` for Microsoft (`?`) and Itanium (`_Z`) symbols. A C symbol such as
+`i` stays unchanged. For type names, migrate calls to `demangle_type`. It accepts
+Microsoft RTTI raw names (`.` prefix, from `type_info::raw_name()`) and Itanium
+type encodings (from `type_info::name()`). For example, `demangle_type("i")`
+returns `int` with an Itanium runtime. Both APIs pass through inputs belonging
+to the other category.
+
 The overloads return an owning `std::string` and are `[[nodiscard]]` and `noexcept`:
 
 ```cpp
 std::string cxxdemangle::demangle(std::string_view) noexcept;
 std::string cxxdemangle::demangle(cxxdemangle::cstring_view) noexcept;
 std::string cxxdemangle::demangle(char const*) noexcept;
+
+std::string cxxdemangle::demangle_type(std::string_view) noexcept;
+std::string cxxdemangle::demangle_type(cxxdemangle::cstring_view) noexcept;
+std::string cxxdemangle::demangle_type(char const*) noexcept;
 ```
 
 `cstring_view` borrows NUL-terminated storage. Construct it explicitly from a C
@@ -40,8 +51,7 @@ Microsoft decoding reads the view directly and does not require a terminator.
 Empty, unrecognized, malformed, embedded-NUL, unsupported, or resource-limited
 input is returned unchanged. Microsoft symbols must be consumed completely, so
 trailing garbage is rejected. Without an Itanium ABI runtime, Itanium input is
-returned unchanged. Raw Itanium type encodings are accepted, so a short input
-such as `i` can decode to `int`.
+returned unchanged.
 
 Compile with C++ exceptions disabled. If `__cxa_demangle` returns null for any
 reason, including allocation failure, the library returns the original input.

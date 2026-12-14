@@ -55,11 +55,38 @@ TEST_CASE("string_view overload respects the view boundary and returns owning st
     CHECK(::cxxdemangle::demangle(::cxxdemangle::cstring_view{bytes}) == bytes);
 }
 
+static_assert(noexcept(::cxxdemangle::demangle_type(::std::string_view{})));
+static_assert(noexcept(::cxxdemangle::demangle_type(::cxxdemangle::cstring_view{})));
+static_assert(noexcept(::cxxdemangle::demangle_type("i")));
+
+TEST_CASE("Symbols and raw type names use separate entry points") {
+    CHECK(::cxxdemangle::demangle("i") == "i");
+    CHECK(::cxxdemangle::demangle("f") == "f");
+    CHECK(::cxxdemangle::demangle(::std::string_view{"Pi"}) == "Pi");
+    CHECK(::cxxdemangle::demangle(".?AVFoo@@") == ".?AVFoo@@");
+    CHECK(::cxxdemangle::demangle_type("?add@@YAHHH@Z") == "?add@@YAHHH@Z");
+    CHECK(::cxxdemangle::demangle_type("_Z3fooi") == "_Z3fooi");
+    CHECK(::cxxdemangle::demangle_type(nullptr).empty());
+    auto const bytes = ::std::string{".H\0extra", 8};
+    CHECK(::cxxdemangle::demangle_type(::std::string_view{bytes}) == bytes);
+    CHECK(::cxxdemangle::demangle_type(::cxxdemangle::cstring_view{bytes}) == bytes);
+}
+
+TEST_CASE("Decoded type names own their storage") {
+    auto storage = ::std::string{".Hextra"};
+    auto const result = ::cxxdemangle::demangle_type(::std::string_view{storage}.substr(0, 2));
+    storage.assign("overwritten");
+    CHECK(result == "int `RTTI Type Descriptor Name'");
+}
+
 TEST_CASE("Itanium typeinfo names and unavailable runtimes") {
+    auto const slice = ::std::string_view{"Piextra"}.substr(0, 2);
 #if !defined(_MSC_VER) && __has_include(<cxxabi.h>)
-    CHECK(::cxxdemangle::demangle(typeid(int).name()) == "int");
-    CHECK(::cxxdemangle::demangle(typeid(void*).name()) == "void*");
+    CHECK(::cxxdemangle::demangle_type(typeid(int).name()) == "int");
+    CHECK(::cxxdemangle::demangle_type(typeid(void*).name()) == "void*");
+    CHECK(::cxxdemangle::demangle_type(slice) == "int*");
 #else
+    CHECK(::cxxdemangle::demangle_type(slice) == slice);
     CHECK(::cxxdemangle::demangle("_Z3fooi") == "_Z3fooi");
 #endif
 }

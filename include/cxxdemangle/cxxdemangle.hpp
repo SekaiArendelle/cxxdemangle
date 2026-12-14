@@ -15,8 +15,8 @@
 
 namespace cxxdemangle {
 
-#if !defined(_MSC_VER) && __has_include(<cxxabi.h>)
 namespace detail {
+#if !defined(_MSC_VER) && __has_include(<cxxabi.h>)
 struct cxa_buffer_deleter {
     void operator()(char* buffer) const noexcept {
         ::std::free(buffer);
@@ -28,55 +28,79 @@ struct cxa_buffer_deleter {
         ::__cxxabiv1::__cxa_demangle(name.c_str(), nullptr, nullptr, nullptr)};
     return buffer ? ::std::string{buffer.get()} : ::std::string{name.view()};
 }
-} // namespace detail
-#endif
 
-/// Return an owning, human-readable C++ symbol or type name.
-///
-/// Microsoft ABI symbols (including RTTI raw type names) are decoded on every
-/// host. Itanium symbols and type encodings use __cxa_demangle when the host
-/// provides <cxxabi.h>. Otherwise they are returned unchanged.
-///
-/// Empty, unrecognized, malformed, embedded-NUL, or resource-limited input is
-/// returned byte-for-byte unchanged. The view need not be NUL-terminated.
-/// A null result from __cxa_demangle also returns the input unchanged.
-/// Allocation failure in standard containers or strings terminates.
-/// Compile with exceptions disabled.
-/// No I/O or shared mutable state is used.
-[[nodiscard]] inline auto demangle(::std::string_view name) noexcept -> ::std::string {
-    if (name.empty() || name.find('\0') != ::std::string_view::npos) {
-        return ::std::string{name};
-    }
-    if (name.starts_with('?') || name.starts_with('.')) {
-        return ::cxxdemangle::detail::demangle_microsoft(name);
-    }
-#if !defined(_MSC_VER) && __has_include(<cxxabi.h>)
+[[nodiscard]] inline auto demangle_itanium(::std::string_view name) noexcept -> ::std::string {
     auto const terminated = ::std::string{name};
     return ::cxxdemangle::detail::demangle_itanium(::cxxdemangle::cstring_view{terminated});
-#else
-    return ::std::string{name};
+}
 #endif
+
+[[nodiscard]] constexpr auto is_valid_input(::std::string_view name) noexcept -> bool {
+    return !name.empty() && name.find('\0') == ::std::string_view::npos;
 }
 
-/// Avoid the Itanium input copy when the caller has NUL-terminated storage.
-[[nodiscard]] inline auto demangle(::cxxdemangle::cstring_view name) noexcept -> ::std::string {
-    auto const view = name.view();
-    if (view.empty() || view.find('\0') != ::std::string_view::npos) {
+template<typename View>
+[[nodiscard]] inline auto demangle_symbol(View name) noexcept -> ::std::string {
+    auto const view = static_cast<::std::string_view>(name);
+    if (!::cxxdemangle::detail::is_valid_input(view)) {
         return ::std::string{view};
     }
-    if (view.starts_with('?') || view.starts_with('.')) {
+    if (view.starts_with('?')) {
         return ::cxxdemangle::detail::demangle_microsoft(view);
     }
 #if !defined(_MSC_VER) && __has_include(<cxxabi.h>)
-    return ::cxxdemangle::detail::demangle_itanium(name);
-#else
-    return ::std::string{view};
+    if (view.starts_with("_Z")) {
+        return ::cxxdemangle::detail::demangle_itanium(name);
+    }
 #endif
+    return ::std::string{view};
 }
 
-/// Convenience overload for string literals and C API/type_info names.
+template<typename View>
+[[nodiscard]] inline auto demangle_type(View name) noexcept -> ::std::string {
+    auto const view = static_cast<::std::string_view>(name);
+    if (!::cxxdemangle::detail::is_valid_input(view)) {
+        return ::std::string{view};
+    }
+    if (view.starts_with('.')) {
+        return ::cxxdemangle::detail::demangle_microsoft(view);
+    }
+#if !defined(_MSC_VER) && __has_include(<cxxabi.h>)
+    if (!view.starts_with('?') && !view.starts_with("_Z")) {
+        return ::cxxdemangle::detail::demangle_itanium(name);
+    }
+#endif
+    return ::std::string{view};
+}
+
+} // namespace detail
+
+/// Decode a Microsoft (?) or Itanium (_Z) symbol. Other inputs are returned unchanged.
+[[nodiscard]] inline auto demangle(::std::string_view name) noexcept -> ::std::string {
+    return ::cxxdemangle::detail::demangle_symbol(name);
+}
+
+/// Avoid the Itanium input copy for NUL-terminated storage.
+[[nodiscard]] inline auto demangle(::cxxdemangle::cstring_view name) noexcept -> ::std::string {
+    return ::cxxdemangle::detail::demangle_symbol(name);
+}
+
 [[nodiscard]] inline auto demangle(char const* name) noexcept -> ::std::string {
     return ::cxxdemangle::demangle(::cxxdemangle::cstring_view{name});
+}
+
+/// Decode a Microsoft RTTI raw name (.) or an Itanium type encoding. Symbols pass through unchanged.
+[[nodiscard]] inline auto demangle_type(::std::string_view name) noexcept -> ::std::string {
+    return ::cxxdemangle::detail::demangle_type(name);
+}
+
+/// Avoid the Itanium input copy for NUL-terminated storage.
+[[nodiscard]] inline auto demangle_type(::cxxdemangle::cstring_view name) noexcept -> ::std::string {
+    return ::cxxdemangle::detail::demangle_type(name);
+}
+
+[[nodiscard]] inline auto demangle_type(char const* name) noexcept -> ::std::string {
+    return ::cxxdemangle::demangle_type(::cxxdemangle::cstring_view{name});
 }
 
 } // namespace cxxdemangle

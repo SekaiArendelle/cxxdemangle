@@ -13,23 +13,27 @@ TEST_CASE("LLVM Microsoft ABI fixture corpus") {
         CAPTURE(fixture.source);
         CAPTURE(fixture.line);
         CAPTURE(fixture.mangled);
-        CHECK(::cxxdemangle::demangle(fixture.mangled) == fixture.expected);
+        auto const result = fixture.mangled.starts_with('.') ? ::cxxdemangle::demangle_type(fixture.mangled)
+                                                             : ::cxxdemangle::demangle(fixture.mangled);
+        CHECK(result == fixture.expected);
     }
     for (auto const& fixture : cxxdemangle_test_data::microsoft_unchanged) {
         CAPTURE(fixture.source);
         CAPTURE(fixture.line);
         CAPTURE(fixture.mangled);
-        CHECK(::cxxdemangle::demangle(fixture.mangled) == fixture.expected);
+        auto const result = fixture.mangled.starts_with('.') ? ::cxxdemangle::demangle_type(fixture.mangled)
+                                                             : ::cxxdemangle::demangle(fixture.mangled);
+        CHECK(result == fixture.expected);
     }
 }
 
 TEST_CASE("Microsoft RTTI type names") {
-    CHECK(::cxxdemangle::demangle(".?AVFoo@@") == "class Foo `RTTI Type Descriptor Name'");
-    CHECK(::cxxdemangle::demangle(".?AUBar@@") == "struct Bar `RTTI Type Descriptor Name'");
-    CHECK(::cxxdemangle::demangle(".?AW4Enum@@") == "enum Enum `RTTI Type Descriptor Name'");
-    CHECK(::cxxdemangle::demangle(".H") == "int `RTTI Type Descriptor Name'");
-    CHECK(::cxxdemangle::demangle(".X") == "void `RTTI Type Descriptor Name'");
-    CHECK(::cxxdemangle::demangle(".PEAH") == "int *`RTTI Type Descriptor Name'");
+    CHECK(::cxxdemangle::demangle_type(".?AVFoo@@") == "class Foo `RTTI Type Descriptor Name'");
+    CHECK(::cxxdemangle::demangle_type(".?AUBar@@") == "struct Bar `RTTI Type Descriptor Name'");
+    CHECK(::cxxdemangle::demangle_type(".?AW4Enum@@") == "enum Enum `RTTI Type Descriptor Name'");
+    CHECK(::cxxdemangle::demangle_type(".H") == "int `RTTI Type Descriptor Name'");
+    CHECK(::cxxdemangle::demangle_type(".X") == "void `RTTI Type Descriptor Name'");
+    CHECK(::cxxdemangle::demangle_type(".PEAH") == "int *`RTTI Type Descriptor Name'");
     CHECK(::cxxdemangle::demangle("??_R1A@?0A@EA@Base@@8") == "Base::`RTTI Base Class Descriptor at (0, -1, 0, 64)'");
 }
 
