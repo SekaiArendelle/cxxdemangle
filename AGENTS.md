@@ -37,9 +37,10 @@ Header-only C++23 symbol demangling library. The public API lives in
 - Avoid I/O, locale, RTTI, global mutable state, and platform APIs in core code.
   Use standard containers where they work with exceptions disabled. Add local
   storage only when a concrete requirement cannot be met by standard facilities.
-- LLVM-derived private parser/AST code may retain upstream names, non-constexpr
-  virtual methods, and dispatch structure to keep future comparison practical.
-  Its storage and output must use standard-library facilities. Preserve upstream
+- LLVM-derived private parser/AST code may retain upstream names and grammar.
+  Use hand-written tagged unions for AST nodes and parse results, not virtual
+  dispatch, std::variant, or std::expected. Use std::optional for two-state
+  results. Keep storage and output in standard-library facilities. Preserve upstream
   license notices and record the source revision in `docs/llvm-origin.md`.
 
 ## Commands
