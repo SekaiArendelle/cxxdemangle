@@ -2,10 +2,12 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 #pragma once
 
+#include "limits.hpp"
 #include <charconv>
 #include <concepts>
 #include <cstddef>
 #include <limits>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <system_error>
@@ -14,35 +16,12 @@
 
 namespace cxxdemangle::detail::msvc {
 
-inline constexpr std::size_t MaxInputBytes = 64 * 1024;
-inline constexpr std::size_t MaxOutputBytes = 1024 * 1024;
-inline constexpr std::size_t MaxParseDepth = 256;
-inline constexpr std::size_t MaxParseSteps = 256 * 1024;
-inline constexpr std::size_t MaxNodes = 64 * 1024;
-
 [[nodiscard]] constexpr bool isAsciiDigit(char C) noexcept {
     return C >= '0' && C <= '9';
 }
 
 [[nodiscard]] constexpr bool isAsciiAlnum(char C) noexcept {
     return isAsciiDigit(C) || (C >= 'A' && C <= 'Z') || (C >= 'a' && C <= 'z');
-}
-
-[[nodiscard]] constexpr bool startsWith(std::string_view S, char Prefix) noexcept {
-    return S.starts_with(Prefix);
-}
-
-[[nodiscard]] constexpr bool startsWith(std::string_view S, std::string_view Prefix) noexcept {
-    return S.starts_with(Prefix);
-}
-
-// Unlike string_view::front(), this is also defined on a truncated encoding.
-[[nodiscard]] constexpr char popFront(std::string_view& S) noexcept {
-    if (S.empty())
-        return '\0';
-    char const Result = S.front();
-    S.remove_prefix(1);
-    return Result;
 }
 
 // A bounded std::string builder. Exceeding a budget records failure and stops
@@ -54,7 +33,7 @@ public:
     public:
         explicit Scope(OutputBuffer& OB)
             : Buffer(OB) {
-            Active = !OB.Failed && OB.Depth < MaxParseDepth && OB.Steps < MaxParseSteps;
+            Active = !OB.failed() && OB.Depth < MaxParseDepth && OB.Steps < MaxParseSteps;
             if (Active) {
                 ++OB.Depth;
                 ++OB.Steps;
@@ -82,13 +61,13 @@ public:
     };
 
     OutputBuffer& operator<<(std::string_view Text) {
-        if (Failed)
+        if (!Data)
             return *this;
-        if (Text.size() > MaxOutputBytes - Data.size()) {
+        if (Text.size() > MaxOutputBytes - Data->size()) {
             fail();
             return *this;
         }
-        Data.append(Text);
+        Data->append(Text);
         return *this;
     }
 
@@ -99,7 +78,7 @@ public:
     template<std::integral T>
         requires (!std::same_as<T, char> && !std::same_as<T, bool>)
     OutputBuffer& operator<<(T Value) {
-        if (Failed)
+        if (!Data)
             return *this;
         char Digits[std::numeric_limits<T>::digits10 + 3];
         auto const Result = std::to_chars(Digits, Digits + sizeof(Digits), Value);
@@ -111,40 +90,38 @@ public:
     }
 
     [[nodiscard]] bool empty() const noexcept {
-        return Data.empty();
+        return !Data || Data->empty();
     }
 
     [[nodiscard]] char back() const noexcept {
-        return Data.empty() ? '\0' : Data.back();
+        return empty() ? '\0' : Data->back();
     }
 
     [[nodiscard]] std::size_t getCurrentPosition() const noexcept {
-        return Data.size();
+        return Data ? Data->size() : 0;
     }
 
     [[nodiscard]] bool failed() const noexcept {
-        return Failed;
+        return !Data;
     }
 
     void fail() noexcept {
-        Failed = true;
+        Data.reset();
     }
 
     [[nodiscard]] operator std::string_view() const noexcept {
-        return Data;
+        return Data ? std::string_view{*Data} : std::string_view{};
     }
 
-    [[nodiscard]] std::string take() {
-        if (Failed)
-            return {};
+    [[nodiscard]] std::optional<std::string> take() {
         return std::move(Data);
     }
 
 private:
-    std::string Data;
+    // A failed render has no output, distinct from a successful empty string.
+    std::optional<std::string> Data{std::in_place};
     std::size_t Depth = 0;
     std::size_t Steps = 0;
-    bool Failed = false;
 };
 
 } // namespace cxxdemangle::detail::msvc

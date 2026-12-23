@@ -11,14 +11,14 @@
 
 #pragma once
 
-#include "microsoft_nodes.hpp"
+#include "node_store.hpp"
+#include "output.hpp"
+#include "result.hpp"
 
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
-#include <deque>
 #include <limits>
-#include <memory>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -28,42 +28,35 @@
 
 namespace cxxdemangle::detail::msvc {
 
-// Standard-library ownership replaces LLVM's arena. AST edges are non-owning;
-// deleting this vector destroys each polymorphic node exactly once.
-class NodeStore {
-public:
-    template<typename T, typename... Args>
-    T* make(Args&&... ConstructorArgs) {
-        auto Owned = std::make_unique<T>(std::forward<Args>(ConstructorArgs)...);
-        auto* Result = Owned.get();
-        Nodes.push_back(std::move(Owned));
-        return Result;
-    }
-
-    [[nodiscard]] std::size_t nodeCount() const {
-        return Nodes.size();
-    }
-
-    [[nodiscard]] std::string_view save(std::string_view Borrowed) {
-        Strings.emplace_back(Borrowed);
-        return Strings.back();
-    }
-
-private:
-    std::vector<std::unique_ptr<Node>> Nodes;
-    std::deque<std::string> Strings;
-};
-
 struct BackrefContext {
     static constexpr size_t Max = 10;
 
-    TypeNode* FunctionParams[Max]{};
+    Node* FunctionParams[Max]{};
     size_t FunctionParamCount = 0;
 
     // The first 10 BackReferences in a mangled name can be back-referenced by
     // special name @[0-9]. This is a storage for the first 10 BackReferences.
-    NamedIdentifierNode* Names[Max]{};
+    Node* Names[Max]{};
     size_t NamesCount = 0;
+};
+
+// Template arguments have their own reference table, including on early exits.
+class BackrefScope {
+    BackrefContext& Current;
+    BackrefContext Saved;
+
+public:
+    explicit constexpr BackrefScope(BackrefContext& Context) noexcept
+        : Current{Context},
+          Saved{std::exchange(Context, BackrefContext{})} {
+    }
+
+    constexpr ~BackrefScope() noexcept {
+        Current = Saved;
+    }
+
+    BackrefScope(BackrefScope const&) = delete;
+    BackrefScope& operator=(BackrefScope const&) = delete;
 };
 
 enum class QualifierMangleMode {
@@ -84,117 +77,117 @@ enum class FunctionIdentifierCodeGroup {
     DoubleUnder
 };
 
-// Demangler class takes the main role in demangling symbols.
-// It has a set of functions to parse mangled symbols into Type instances.
-// It also has a set of functions to convert Type instances to strings.
+// Each parser owns the graph and saved names for a single demangling call.
 class Demangler {
 public:
     Demangler() = default;
     ~Demangler() = default;
 
-    // You are supposed to call parse() first and then check if error is true.  If
-    // it is false, call output() to write the formatted name to the given stream.
-    SymbolNode* parse(std::string_view& MangledName);
-
-    // True if an error occurred.
-    bool Error = false;
+    // A successful parse may leave a suffix for the enclosing grammar rule.
+    [[nodiscard]] ParseResult<Node*> parse(std::string_view& MangledName);
 
 private:
-    SymbolNode* demangleEncodedSymbol(std::string_view& MangledName, QualifiedNameNode* QN);
-    SymbolNode* demangleDeclarator(std::string_view& MangledName);
-    SymbolNode* demangleMD5Name(std::string_view& MangledName);
-    SymbolNode* demangleTypeinfoName(std::string_view& MangledName);
+    [[nodiscard]] ParseResult<Node*> demangleEncodedSymbol(std::string_view& MangledName, Node* QN);
+    [[nodiscard]] ParseResult<Node*> demangleDeclarator(std::string_view& MangledName);
+    [[nodiscard]] ParseResult<Node*> demangleMD5Name(std::string_view& MangledName);
+    [[nodiscard]] ParseResult<Node*> demangleTypeinfoName(std::string_view& MangledName);
 
-    VariableSymbolNode* demangleVariableEncoding(std::string_view& MangledName, StorageClass SC);
-    FunctionSymbolNode* demangleFunctionEncoding(std::string_view& MangledName);
+    [[nodiscard]] ParseResult<Node*> demangleVariableEncoding(std::string_view& MangledName, StorageClass SC);
+    [[nodiscard]] ParseResult<Node*> demangleFunctionEncoding(std::string_view& MangledName);
 
-    Qualifiers demanglePointerExtQualifiers(std::string_view& MangledName);
+    [[nodiscard]] ParseResult<Qualifiers> demanglePointerExtQualifiers(std::string_view& MangledName);
 
-    bool isMemberPointer(std::string_view MangledName, bool& Error);
+    [[nodiscard]] ParseResult<bool> isMemberPointer(std::string_view MangledName);
 
-    std::optional<PointerAuthQualifierNode::ArgArray> demanglePointerAuthQualifier(std::string_view& MangledName);
+    [[nodiscard]] ParseResult<std::optional<PointerAuthQualifierNode::ArgArray>> demanglePointerAuthQualifier(
+        std::string_view& MangledName);
 
-    PointerAuthQualifierNode* createPointerAuthQualifier(std::string_view& MangledName);
+    [[nodiscard]] ParseResult<Node*> createPointerAuthQualifier(std::string_view& MangledName);
 
     // Parser functions. This is a recursive-descent parser.
-    TypeNode* demangleType(std::string_view& MangledName, QualifierMangleMode QMM);
-    PrimitiveTypeNode* demanglePrimitiveType(std::string_view& MangledName);
-    CustomTypeNode* demangleCustomType(std::string_view& MangledName);
-    TagTypeNode* demangleClassType(std::string_view& MangledName);
-    PointerTypeNode* demanglePointerType(std::string_view& MangledName);
-    PointerTypeNode* demangleMemberPointerType(std::string_view& MangledName);
-    FunctionSignatureNode* demangleFunctionType(std::string_view& MangledName, bool HasThisQuals);
+    [[nodiscard]] ParseResult<Node*> demangleType(std::string_view& MangledName, QualifierMangleMode QMM);
+    [[nodiscard]] ParseResult<Node*> demangleUnqualifiedType(std::string_view& MangledName);
+    [[nodiscard]] ParseResult<Parsed> parseThunkOffsets(std::string_view& MangledName, char Specifier,
+                                                        TemplateParameterReferenceNode& Ref);
+    [[nodiscard]] ParseResult<Node*> demanglePrimitiveType(std::string_view& MangledName);
+    [[nodiscard]] ParseResult<Node*> demangleCustomType(std::string_view& MangledName);
+    [[nodiscard]] ParseResult<Node*> demangleClassType(std::string_view& MangledName);
+    [[nodiscard]] ParseResult<Node*> demanglePointerType(std::string_view& MangledName);
+    [[nodiscard]] ParseResult<Node*> demangleMemberPointerType(std::string_view& MangledName);
+    [[nodiscard]] ParseResult<Node*> demangleFunctionType(std::string_view& MangledName, bool HasThisQuals);
 
-    ArrayTypeNode* demangleArrayType(std::string_view& MangledName);
+    [[nodiscard]] ParseResult<Node*> demangleArrayType(std::string_view& MangledName);
 
-    NodeArrayNode* demangleFunctionParameterList(std::string_view& MangledName, bool& IsVariadic);
-    NodeArrayNode* demangleTemplateParameterList(std::string_view& MangledName);
+    [[nodiscard]] ParseResult<Node*> demangleFunctionParameterList(std::string_view& MangledName, bool& IsVariadic);
+    [[nodiscard]] ParseResult<Node*> demangleTemplateParameterList(std::string_view& MangledName);
 
-    std::pair<uint64_t, bool> demangleNumber(std::string_view& MangledName);
-    uint64_t demangleUnsigned(std::string_view& MangledName);
-    int64_t demangleSigned(std::string_view& MangledName);
+    [[nodiscard]] ParseResult<std::pair<uint64_t, bool>> demangleNumber(std::string_view& MangledName);
+    [[nodiscard]] ParseResult<uint64_t> demangleUnsigned(std::string_view& MangledName);
+    [[nodiscard]] ParseResult<int64_t> demangleSigned(std::string_view& MangledName);
 
-    void memorizeString(std::string_view s);
-    void memorizeIdentifier(IdentifierNode* Identifier);
+    [[nodiscard]] ParseResult<Parsed> memorizeString(std::string_view s);
+    [[nodiscard]] ParseResult<Parsed> memorizeIdentifier(Node* Identifier);
 
     /// Allocate a copy of \p Borrowed into memory that we own.
-    std::string_view copyString(std::string_view Borrowed);
+    [[nodiscard]] ParseResult<std::string_view> copyString(OutputBuffer const& Buffer);
 
-    QualifiedNameNode* demangleFullyQualifiedTypeName(std::string_view& MangledName);
-    QualifiedNameNode* demangleFullyQualifiedSymbolName(std::string_view& MangledName);
+    [[nodiscard]] ParseResult<Node*> demangleFullyQualifiedTypeName(std::string_view& MangledName);
+    [[nodiscard]] ParseResult<Node*> demangleFullyQualifiedSymbolName(std::string_view& MangledName);
 
-    IdentifierNode* demangleUnqualifiedTypeName(std::string_view& MangledName, bool Memorize);
-    IdentifierNode* demangleUnqualifiedSymbolName(std::string_view& MangledName, NameBackrefBehavior NBB);
+    [[nodiscard]] ParseResult<Node*> demangleUnqualifiedTypeName(std::string_view& MangledName, bool Memorize);
+    [[nodiscard]] ParseResult<Node*> demangleUnqualifiedSymbolName(std::string_view& MangledName,
+                                                                   NameBackrefBehavior NBB);
 
-    QualifiedNameNode* demangleNameScopeChain(std::string_view& MangledName, IdentifierNode* UnqualifiedName);
-    IdentifierNode* demangleNameScopePiece(std::string_view& MangledName);
+    [[nodiscard]] ParseResult<Node*> demangleNameScopeChain(std::string_view& MangledName, Node* UnqualifiedName);
+    [[nodiscard]] ParseResult<Node*> demangleNameScopePiece(std::string_view& MangledName);
 
-    NamedIdentifierNode* demangleBackRefName(std::string_view& MangledName);
-    IdentifierNode* demangleTemplateInstantiationName(std::string_view& MangledName, NameBackrefBehavior NBB);
-    IntrinsicFunctionKind translateIntrinsicFunctionCode(char CH, FunctionIdentifierCodeGroup Group);
-    IdentifierNode* demangleFunctionIdentifierCode(std::string_view& MangledName);
-    IdentifierNode* demangleFunctionIdentifierCode(std::string_view& MangledName, FunctionIdentifierCodeGroup Group);
-    StructorIdentifierNode* demangleStructorIdentifier(std::string_view& MangledName, bool IsDestructor);
-    ConversionOperatorIdentifierNode* demangleConversionOperatorIdentifier(std::string_view& MangledName);
-    LiteralOperatorIdentifierNode* demangleLiteralOperatorIdentifier(std::string_view& MangledName);
+    [[nodiscard]] ParseResult<Node*> demangleBackRefName(std::string_view& MangledName);
+    [[nodiscard]] ParseResult<Node*> demangleTemplateInstantiationName(std::string_view& MangledName,
+                                                                       NameBackrefBehavior NBB);
+    [[nodiscard]] ParseResult<IntrinsicFunctionKind> translateIntrinsicFunctionCode(char CH,
+                                                                                    FunctionIdentifierCodeGroup Group);
+    [[nodiscard]] ParseResult<Node*> demangleFunctionIdentifierCode(std::string_view& MangledName);
+    [[nodiscard]] ParseResult<Node*> demangleFunctionIdentifierCode(std::string_view& MangledName,
+                                                                    FunctionIdentifierCodeGroup Group);
+    [[nodiscard]] ParseResult<Node*> demangleStructorIdentifier(std::string_view& MangledName, bool IsDestructor);
+    [[nodiscard]] ParseResult<Node*> demangleConversionOperatorIdentifier(std::string_view& MangledName);
+    [[nodiscard]] ParseResult<Node*> demangleLiteralOperatorIdentifier(std::string_view& MangledName);
 
-    SymbolNode* demangleSpecialIntrinsic(std::string_view& MangledName);
-    SpecialTableSymbolNode* demangleSpecialTableSymbolNode(std::string_view& MangledName, SpecialIntrinsicKind SIK);
-    LocalStaticGuardVariableNode* demangleLocalStaticGuard(std::string_view& MangledName, bool IsThread);
-    VariableSymbolNode* demangleUntypedVariable(NodeStore& Arena, std::string_view& MangledName,
-                                                std::string_view VariableName);
-    VariableSymbolNode* demangleRttiBaseClassDescriptorNode(NodeStore& Arena, std::string_view& MangledName);
-    FunctionSymbolNode* demangleInitFiniStub(std::string_view& MangledName, bool IsDestructor);
+    [[nodiscard]] ParseResult<Node*> demangleSpecialIntrinsic(std::string_view& MangledName);
+    [[nodiscard]] ParseResult<Node*> demangleSpecialTableSymbolNode(std::string_view& MangledName,
+                                                                    SpecialIntrinsicKind SIK);
+    [[nodiscard]] ParseResult<Node*> demangleLocalStaticGuard(std::string_view& MangledName, bool IsThread);
+    [[nodiscard]] ParseResult<Node*> demangleUntypedVariable(NodeStore& Arena, std::string_view& MangledName,
+                                                             std::string_view VariableName);
+    [[nodiscard]] ParseResult<Node*> demangleRttiBaseClassDescriptorNode(NodeStore& Arena,
+                                                                         std::string_view& MangledName);
+    [[nodiscard]] ParseResult<Node*> demangleInitFiniStub(std::string_view& MangledName, bool IsDestructor);
 
-    NamedIdentifierNode* demangleSimpleName(std::string_view& MangledName, bool Memorize);
-    NamedIdentifierNode* demangleAnonymousNamespaceName(std::string_view& MangledName);
-    NamedIdentifierNode* demangleLocallyScopedNamePiece(std::string_view& MangledName);
-    EncodedStringLiteralNode* demangleStringLiteral(std::string_view& MangledName);
-    FunctionSymbolNode* demangleVcallThunkNode(std::string_view& MangledName);
+    [[nodiscard]] ParseResult<Node*> demangleSimpleName(std::string_view& MangledName, bool Memorize);
+    [[nodiscard]] ParseResult<Node*> demangleAnonymousNamespaceName(std::string_view& MangledName);
+    [[nodiscard]] ParseResult<Node*> demangleLocallyScopedNamePiece(std::string_view& MangledName);
+    [[nodiscard]] ParseResult<Node*> demangleStringLiteral(std::string_view& MangledName);
+    [[nodiscard]] ParseResult<Node*> demangleVcallThunkNode(std::string_view& MangledName);
 
-    std::string_view demangleSimpleString(std::string_view& MangledName, bool Memorize);
+    [[nodiscard]] ParseResult<std::string_view> demangleSimpleString(std::string_view& MangledName, bool Memorize);
 
-    FuncClass demangleFunctionClass(std::string_view& MangledName);
-    CallingConv demangleCallingConvention(std::string_view& MangledName);
-    StorageClass demangleVariableStorageClass(std::string_view& MangledName);
-    bool demangleThrowSpecification(std::string_view& MangledName);
-    wchar_t demangleWcharLiteral(std::string_view& MangledName);
-    uint8_t demangleCharLiteral(std::string_view& MangledName);
-
-    std::pair<Qualifiers, bool> demangleQualifiers(std::string_view& MangledName);
+    [[nodiscard]] ParseResult<FuncClass> demangleFunctionClass(std::string_view& MangledName);
+    [[nodiscard]] ParseResult<CallingConv> demangleCallingConvention(std::string_view& MangledName);
+    [[nodiscard]] ParseResult<StorageClass> demangleVariableStorageClass(std::string_view& MangledName);
+    [[nodiscard]] ParseResult<bool> demangleThrowSpecification(std::string_view& MangledName);
+    [[nodiscard]] ParseResult<wchar_t> demangleWcharLiteral(std::string_view& MangledName);
+    [[nodiscard]] ParseResult<uint8_t> demangleCharLiteral(std::string_view& MangledName);
+    [[nodiscard]] ParseResult<std::pair<Qualifiers, bool>> demangleQualifiers(std::string_view& MangledName);
 
     // Each parsing call charges work and depth; the entry point also limits input.
     class ParseScope {
     public:
         explicit ParseScope(Demangler& D)
             : Parser(D) {
-            Active = !D.Error && D.Depth < MaxParseDepth && D.Steps < MaxParseSteps && D.Arena.nodeCount() < MaxNodes;
+            Active = D.Depth < MaxParseDepth && D.Steps < MaxParseSteps && D.Arena.nodeCount() < MaxNodes;
             if (Active) {
                 ++D.Depth;
                 ++D.Steps;
-            }
-            else {
-                D.Error = true;
             }
         }
 
@@ -236,7 +229,24 @@ private:
     BackrefContext Backrefs;
 };
 
-inline bool startsWithDigit(std::string_view S) {
+[[nodiscard]] constexpr bool startsWith(std::string_view S, char Prefix) noexcept {
+    return S.starts_with(Prefix);
+}
+
+[[nodiscard]] constexpr bool startsWith(std::string_view S, std::string_view Prefix) noexcept {
+    return S.starts_with(Prefix);
+}
+
+// Unlike string_view::front(), this is also defined on a truncated encoding.
+[[nodiscard]] constexpr char popFront(std::string_view& S) noexcept {
+    if (S.empty())
+        return '\0';
+    char const Result = S.front();
+    S.remove_prefix(1);
+    return Result;
+}
+
+[[nodiscard]] constexpr bool startsWithDigit(std::string_view S) {
     return !S.empty() && isAsciiDigit(S.front());
 }
 
@@ -264,10 +274,10 @@ inline bool startsWith(std::string_view S, std::string_view PrefixA, std::string
     return startsWith(S, Prefix);
 }
 
-inline bool Demangler::isMemberPointer(std::string_view MangledName, bool& Error) {
+[[nodiscard]] inline ParseResult<bool> Demangler::isMemberPointer(std::string_view MangledName) {
     ParseScope Scope(*this);
     if (!Scope)
-        return {};
+        return ParseError::Budget;
     char const F = popFront(MangledName);
     switch (F) {
     case '$':
@@ -288,16 +298,14 @@ inline bool Demangler::isMemberPointer(std::string_view MangledName, bool& Error
     default:
         // isMemberPointer() is called only if isPointerType() returns true,
         // and it rejects other prefixes.
-        Error = true;
-        return {};
+        return ParseError::Invalid;
     }
 
     // If it starts with a number, then 6 indicates a non-member function
     // pointer, and 8 indicates a member function pointer.
     if (startsWithDigit(MangledName)) {
         if (MangledName[0] != '6' && MangledName[0] != '8') {
-            Error = true;
-            return false;
+            return ParseError::Invalid;
         }
         return (MangledName[0] == '8');
     }
@@ -307,11 +315,12 @@ inline bool Demangler::isMemberPointer(std::string_view MangledName, bool& Error
     consumeFront(MangledName, 'E'); // 64-bit
     consumeFront(MangledName, 'I'); // restrict
     consumeFront(MangledName, 'F'); // unaligned
-    demanglePointerAuthQualifier(MangledName);
+    auto const PointerAuthQualifierResult = demanglePointerAuthQualifier(MangledName);
+    if (!PointerAuthQualifierResult)
+        return PointerAuthQualifierResult.error();
 
     if (MangledName.empty()) {
-        Error = true;
-        return false;
+        return ParseError::Invalid;
     }
 
     // The next value should be either ABCD (non-member) or QRST (member).
@@ -327,8 +336,7 @@ inline bool Demangler::isMemberPointer(std::string_view MangledName, bool& Error
     case 'T':
         return true;
     default:
-        Error = true;
-        return false;
+        return ParseError::Invalid;
     }
 }
 
@@ -472,191 +480,217 @@ inline std::pair<Qualifiers, PointerAffinity> demanglePointerCVQualifiers(std::s
     case 'R':
         return std::make_pair(Q_Volatile, PointerAffinity::Pointer);
     case 'S':
-        return std::make_pair(Qualifiers(Q_Const | Q_Volatile), PointerAffinity::Pointer);
+        return std::make_pair(Q_ConstVolatile, PointerAffinity::Pointer);
     }
     // This function is only called if isPointerType() returns true,
     // and it only returns true for the six cases listed above.
     return {};
 }
 
-inline std::string_view Demangler::copyString(std::string_view Borrowed) {
+[[nodiscard]] inline ParseResult<std::string_view> Demangler::copyString(OutputBuffer const& Buffer) {
+    if (Buffer.failed())
+        return ParseError::Rendering;
+    std::string_view const Borrowed{Buffer};
     ParseScope Scope(*this);
     if (!Scope)
-        return {};
+        return ParseError::Budget;
     if (Borrowed.size() > MaxOutputBytes - SavedBytes) {
-        Error = true;
-        return {};
+        return ParseError::Budget;
     }
     SavedBytes += Borrowed.size();
     return Arena.save(Borrowed);
 }
 
-inline SpecialTableSymbolNode* Demangler::demangleSpecialTableSymbolNode(std::string_view& MangledName,
-                                                                         SpecialIntrinsicKind K) {
+[[nodiscard]] inline ParseResult<Node*> Demangler::demangleSpecialTableSymbolNode(std::string_view& MangledName,
+                                                                                  SpecialIntrinsicKind K) {
     ParseScope Scope(*this);
     if (!Scope)
-        return {};
-    NamedIdentifierNode* NI = Arena.make<NamedIdentifierNode>();
+        return ParseError::Budget;
+    Node* NI = Arena.make<NamedIdentifierNode>();
     switch (K) {
     case SpecialIntrinsicKind::Vftable:
-        NI->Name = "`vftable'";
+        NI->as<NamedIdentifierNode>().Name = "`vftable'";
         break;
     case SpecialIntrinsicKind::Vbtable:
-        NI->Name = "`vbtable'";
+        NI->as<NamedIdentifierNode>().Name = "`vbtable'";
         break;
     case SpecialIntrinsicKind::LocalVftable:
-        NI->Name = "`local vftable'";
+        NI->as<NamedIdentifierNode>().Name = "`local vftable'";
         break;
     case SpecialIntrinsicKind::RttiCompleteObjLocator:
-        NI->Name = "`RTTI Complete Object Locator'";
+        NI->as<NamedIdentifierNode>().Name = "`RTTI Complete Object Locator'";
         break;
     default:
-        Error = true;
-        return {};
+        return ParseError::Invalid;
     }
-    QualifiedNameNode* QN = demangleNameScopeChain(MangledName, NI);
-    SpecialTableSymbolNode* STSN = Arena.make<SpecialTableSymbolNode>();
-    STSN->Name = QN;
+    auto const QNResult = demangleNameScopeChain(MangledName, NI);
+    if (!QNResult)
+        return QNResult.error();
+    Node* QN = *QNResult;
+    Node* STSN = Arena.make<SpecialTableSymbolNode>();
+    STSN->symbol().Name = QN;
     bool IsMember = false;
     if (MangledName.empty()) {
-        Error = true;
-        return nullptr;
+        return ParseError::Invalid;
     }
     char Front = MangledName.front();
     MangledName.remove_prefix(1);
     if (Front != '6' && Front != '7') {
-        Error = true;
-        return nullptr;
+        return ParseError::Invalid;
     }
 
-    std::tie(STSN->Quals, IsMember) = demangleQualifiers(MangledName);
+    auto const QualifiersResult = demangleQualifiers(MangledName);
+    if (!QualifiersResult)
+        return QualifiersResult.error();
+    std::tie(STSN->as<SpecialTableSymbolNode>().Quals, IsMember) = *QualifiersResult;
 
     std::vector<Node*> Targets;
     while (!consumeFront(MangledName, '@')) {
-        QualifiedNameNode* QN = demangleFullyQualifiedTypeName(MangledName);
-        if (Error)
-            return nullptr;
-        if (!(QN)) {
-            Error = true;
-            return {};
-        }
-        Targets.push_back(QN);
+        auto const QNResult = demangleFullyQualifiedTypeName(MangledName);
+        if (!QNResult)
+            return QNResult.error();
+        Targets.push_back(*QNResult);
     }
 
     if (!Targets.empty()) {
-        STSN->TargetNames = Arena.make<NodeArrayNode>();
-        STSN->TargetNames->Nodes = std::move(Targets);
+        STSN->as<SpecialTableSymbolNode>().TargetNames = Arena.make<NodeArrayNode>();
+        STSN->as<SpecialTableSymbolNode>().TargetNames->as<NodeArrayNode>().Nodes = std::move(Targets);
     }
 
     return STSN;
 }
 
-inline LocalStaticGuardVariableNode* Demangler::demangleLocalStaticGuard(std::string_view& MangledName, bool IsThread) {
+[[nodiscard]] inline ParseResult<Node*> Demangler::demangleLocalStaticGuard(std::string_view& MangledName,
+                                                                            bool IsThread) {
     ParseScope Scope(*this);
     if (!Scope)
-        return {};
-    LocalStaticGuardIdentifierNode* LSGI = Arena.make<LocalStaticGuardIdentifierNode>();
-    LSGI->IsThread = IsThread;
-    QualifiedNameNode* QN = demangleNameScopeChain(MangledName, LSGI);
-    LocalStaticGuardVariableNode* LSGVN = Arena.make<LocalStaticGuardVariableNode>();
-    LSGVN->Name = QN;
+        return ParseError::Budget;
+    Node* LSGI = Arena.make<LocalStaticGuardIdentifierNode>();
+    LSGI->as<LocalStaticGuardIdentifierNode>().IsThread = IsThread;
+    auto const QNResult = demangleNameScopeChain(MangledName, LSGI);
+    if (!QNResult)
+        return QNResult.error();
+    Node* QN = *QNResult;
+    Node* LSGVN = Arena.make<LocalStaticGuardVariableNode>();
+    LSGVN->symbol().Name = QN;
 
     if (consumeFront(MangledName, "4IA"))
-        LSGVN->IsVisible = false;
+        LSGVN->as<LocalStaticGuardVariableNode>().IsVisible = false;
     else if (consumeFront(MangledName, "5"))
-        LSGVN->IsVisible = true;
+        LSGVN->as<LocalStaticGuardVariableNode>().IsVisible = true;
     else {
-        Error = true;
-        return nullptr;
+        return ParseError::Invalid;
     }
 
-    if (!MangledName.empty())
-        LSGI->ScopeIndex = demangleUnsigned(MangledName);
+    if (!MangledName.empty()) {
+        auto const ScopeIndexResult = demangleUnsigned(MangledName);
+        if (!ScopeIndexResult)
+            return ScopeIndexResult.error();
+        LSGI->as<LocalStaticGuardIdentifierNode>().ScopeIndex = *ScopeIndexResult;
+    }
     return LSGVN;
 }
 
-inline NamedIdentifierNode* synthesizeNamedIdentifier(NodeStore& Arena, std::string_view Name) {
-    NamedIdentifierNode* Id = Arena.make<NamedIdentifierNode>();
-    Id->Name = Name;
+inline Node* synthesizeNamedIdentifier(NodeStore& Arena, std::string_view Name) {
+    Node* Id = Arena.make<NamedIdentifierNode>();
+    Id->as<NamedIdentifierNode>().Name = Name;
     return Id;
 }
 
-inline QualifiedNameNode* synthesizeQualifiedName(NodeStore& Arena, IdentifierNode* Identifier) {
-    QualifiedNameNode* QN = Arena.make<QualifiedNameNode>();
-    QN->Components = Arena.make<NodeArrayNode>();
-    QN->Components->Nodes.push_back(Identifier);
+inline Node* synthesizeQualifiedName(NodeStore& Arena, Node* Identifier) {
+    Node* QN = Arena.make<QualifiedNameNode>();
+    QN->as<QualifiedNameNode>().Components = Arena.make<NodeArrayNode>();
+    QN->as<QualifiedNameNode>().Components->as<NodeArrayNode>().Nodes.push_back(Identifier);
     return QN;
 }
 
-inline QualifiedNameNode* synthesizeQualifiedName(NodeStore& Arena, std::string_view Name) {
-    NamedIdentifierNode* Id = synthesizeNamedIdentifier(Arena, Name);
+inline Node* synthesizeQualifiedName(NodeStore& Arena, std::string_view Name) {
+    Node* Id = synthesizeNamedIdentifier(Arena, Name);
     return synthesizeQualifiedName(Arena, Id);
 }
 
-inline VariableSymbolNode* synthesizeType(NodeStore& Arena, TypeNode* Type, std::string_view Description) {
-    TypeSymbolNode* VSN = Arena.make<TypeSymbolNode>();
-    VSN->Type = Type;
-    VSN->Name = synthesizeQualifiedName(Arena, Description);
+inline Node* synthesizeType(NodeStore& Arena, Node* Type, std::string_view Description) {
+    Node* VSN = Arena.make<VariableSymbolNode>();
+    VSN->as<VariableSymbolNode>().DecorativeName = true;
+    VSN->as<VariableSymbolNode>().Type = Type;
+    VSN->symbol().Name = synthesizeQualifiedName(Arena, Description);
     return VSN;
 }
 
-inline VariableSymbolNode* Demangler::demangleUntypedVariable(NodeStore& Arena, std::string_view& MangledName,
-                                                              std::string_view VariableName) {
+[[nodiscard]] inline ParseResult<Node*> Demangler::demangleUntypedVariable(NodeStore& Arena,
+                                                                           std::string_view& MangledName,
+                                                                           std::string_view VariableName) {
     ParseScope Scope(*this);
     if (!Scope)
-        return {};
-    NamedIdentifierNode* NI = synthesizeNamedIdentifier(Arena, VariableName);
-    QualifiedNameNode* QN = demangleNameScopeChain(MangledName, NI);
-    VariableSymbolNode* VSN = Arena.make<VariableSymbolNode>();
-    VSN->Name = QN;
+        return ParseError::Budget;
+    Node* NI = synthesizeNamedIdentifier(Arena, VariableName);
+    auto const QNResult = demangleNameScopeChain(MangledName, NI);
+    if (!QNResult)
+        return QNResult.error();
+    Node* QN = *QNResult;
+    Node* VSN = Arena.make<VariableSymbolNode>();
+    VSN->symbol().Name = QN;
     if (consumeFront(MangledName, "8"))
         return VSN;
 
-    Error = true;
-    return nullptr;
+    return ParseError::Invalid;
 }
 
-inline VariableSymbolNode* Demangler::demangleRttiBaseClassDescriptorNode(NodeStore& Arena,
-                                                                          std::string_view& MangledName) {
+[[nodiscard]] inline ParseResult<Node*> Demangler::demangleRttiBaseClassDescriptorNode(NodeStore& Arena,
+                                                                                       std::string_view& MangledName) {
     ParseScope Scope(*this);
     if (!Scope)
-        return {};
-    RttiBaseClassDescriptorNode* RBCDN = Arena.make<RttiBaseClassDescriptorNode>();
-    RBCDN->NVOffset = demangleUnsigned(MangledName);
-    RBCDN->VBPtrOffset = demangleSigned(MangledName);
-    RBCDN->VBTableOffset = demangleUnsigned(MangledName);
-    RBCDN->Flags = demangleUnsigned(MangledName);
-    if (Error)
-        return nullptr;
+        return ParseError::Budget;
+    Node* RBCDN = Arena.make<RttiBaseClassDescriptorNode>();
+    auto const NVOffsetResult = demangleUnsigned(MangledName);
+    if (!NVOffsetResult)
+        return NVOffsetResult.error();
+    RBCDN->as<RttiBaseClassDescriptorNode>().NVOffset = *NVOffsetResult;
+    auto const VBPtrOffsetResult = demangleSigned(MangledName);
+    if (!VBPtrOffsetResult)
+        return VBPtrOffsetResult.error();
+    RBCDN->as<RttiBaseClassDescriptorNode>().VBPtrOffset = *VBPtrOffsetResult;
+    auto const VBTableOffsetResult = demangleUnsigned(MangledName);
+    if (!VBTableOffsetResult)
+        return VBTableOffsetResult.error();
+    RBCDN->as<RttiBaseClassDescriptorNode>().VBTableOffset = *VBTableOffsetResult;
+    auto const FlagsResult = demangleUnsigned(MangledName);
+    if (!FlagsResult)
+        return FlagsResult.error();
+    RBCDN->as<RttiBaseClassDescriptorNode>().Flags = *FlagsResult;
 
-    VariableSymbolNode* VSN = Arena.make<VariableSymbolNode>();
-    VSN->Name = demangleNameScopeChain(MangledName, RBCDN);
+    Node* VSN = Arena.make<VariableSymbolNode>();
+    auto const NameResult = demangleNameScopeChain(MangledName, RBCDN);
+    if (!NameResult)
+        return NameResult.error();
+    VSN->symbol().Name = *NameResult;
     if (!consumeFront(MangledName, '8')) {
-        Error = true;
-        return nullptr;
+        return ParseError::Invalid;
     }
     return VSN;
 }
 
-inline FunctionSymbolNode* Demangler::demangleInitFiniStub(std::string_view& MangledName, bool IsDestructor) {
+[[nodiscard]] inline ParseResult<Node*> Demangler::demangleInitFiniStub(std::string_view& MangledName,
+                                                                        bool IsDestructor) {
     ParseScope Scope(*this);
     if (!Scope)
-        return {};
-    DynamicStructorIdentifierNode* DSIN = Arena.make<DynamicStructorIdentifierNode>();
-    DSIN->IsDestructor = IsDestructor;
+        return ParseError::Budget;
+    Node* DSIN = Arena.make<DynamicStructorIdentifierNode>();
+    DSIN->as<DynamicStructorIdentifierNode>().IsDestructor = IsDestructor;
 
     bool IsKnownStaticDataMember = false;
     if (consumeFront(MangledName, '?'))
         IsKnownStaticDataMember = true;
 
-    SymbolNode* Symbol = demangleDeclarator(MangledName);
-    if (Error)
-        return nullptr;
+    auto const SymbolResult = demangleDeclarator(MangledName);
+    if (!SymbolResult)
+        return SymbolResult.error();
+    Node* Symbol = *SymbolResult;
 
-    FunctionSymbolNode* FSN = nullptr;
+    Node* FSN = nullptr;
 
     if (Symbol->kind() == NodeKind::VariableSymbol) {
-        DSIN->Variable = static_cast<VariableSymbolNode*>(Symbol);
+        DSIN->as<DynamicStructorIdentifierNode>().Variable = Symbol;
 
         // Older versions of clang mangled this type of symbol incorrectly.  They
         // would omit the leading ? and they would only emit a single @ at the end.
@@ -666,33 +700,34 @@ inline FunctionSymbolNode* Demangler::demangleInitFiniStub(std::string_view& Man
         for (int I = 0; I < AtCount; ++I) {
             if (consumeFront(MangledName, '@'))
                 continue;
-            Error = true;
-            return nullptr;
+            return ParseError::Invalid;
         }
 
-        FSN = demangleFunctionEncoding(MangledName);
+        auto const FSNResult = demangleFunctionEncoding(MangledName);
+        if (!FSNResult)
+            return FSNResult.error();
+        FSN = *FSNResult;
         if (FSN)
-            FSN->Name = synthesizeQualifiedName(Arena, DSIN);
+            FSN->symbol().Name = synthesizeQualifiedName(Arena, DSIN);
     }
     else {
         if (IsKnownStaticDataMember) {
             // This was supposed to be a static data member, but we got a function.
-            Error = true;
-            return nullptr;
+            return ParseError::Invalid;
         }
 
-        FSN = static_cast<FunctionSymbolNode*>(Symbol);
-        DSIN->Name = Symbol->Name;
-        FSN->Name = synthesizeQualifiedName(Arena, DSIN);
+        FSN = Symbol;
+        DSIN->as<DynamicStructorIdentifierNode>().Name = Symbol->symbol().Name;
+        FSN->symbol().Name = synthesizeQualifiedName(Arena, DSIN);
     }
 
     return FSN;
 }
 
-inline SymbolNode* Demangler::demangleSpecialIntrinsic(std::string_view& MangledName) {
+[[nodiscard]] inline ParseResult<Node*> Demangler::demangleSpecialIntrinsic(std::string_view& MangledName) {
     ParseScope Scope(*this);
     if (!Scope)
-        return {};
+        return ParseError::Budget;
     SpecialIntrinsicKind SIK = consumeSpecialIntrinsicKind(MangledName);
 
     switch (SIK) {
@@ -712,9 +747,11 @@ inline SymbolNode* Demangler::demangleSpecialIntrinsic(std::string_view& Mangled
     case SpecialIntrinsicKind::LocalStaticThreadGuard:
         return demangleLocalStaticGuard(MangledName, /*IsThread=*/true);
     case SpecialIntrinsicKind::RttiTypeDescriptor: {
-        TypeNode* T = demangleType(MangledName, QualifierMangleMode::Result);
-        if (Error)
-            break;
+        auto const TResult = demangleType(MangledName, QualifierMangleMode::Result);
+        if (!TResult)
+            return TResult.error();
+        Node* T = *TResult;
+
         if (!consumeFront(MangledName, "@8"))
             break;
         if (!MangledName.empty())
@@ -737,25 +774,21 @@ inline SymbolNode* Demangler::demangleSpecialIntrinsic(std::string_view& Mangled
         // support is not (yet?) implemented.
         break;
     case SpecialIntrinsicKind::Unknown:
-        Error = true;
-        return {}; // Never returned by consumeSpecialIntrinsicKind.
+        return ParseError::Invalid; // Never returned by consumeSpecialIntrinsicKind.
     }
-    Error = true;
-    return nullptr;
+    return ParseError::Invalid;
 }
 
-inline IdentifierNode* Demangler::demangleFunctionIdentifierCode(std::string_view& MangledName) {
+[[nodiscard]] inline ParseResult<Node*> Demangler::demangleFunctionIdentifierCode(std::string_view& MangledName) {
     ParseScope Scope(*this);
     if (!Scope)
-        return {};
+        return ParseError::Budget;
     if (!(startsWith(MangledName, '?'))) {
-        Error = true;
-        return {};
+        return ParseError::Invalid;
     }
     MangledName.remove_prefix(1);
     if (MangledName.empty()) {
-        Error = true;
-        return nullptr;
+        return ParseError::Invalid;
     }
 
     if (consumeFront(MangledName, "__"))
@@ -765,40 +798,43 @@ inline IdentifierNode* Demangler::demangleFunctionIdentifierCode(std::string_vie
     return demangleFunctionIdentifierCode(MangledName, FunctionIdentifierCodeGroup::Basic);
 }
 
-inline StructorIdentifierNode* Demangler::demangleStructorIdentifier(std::string_view&, bool IsDestructor) {
+[[nodiscard]] inline ParseResult<Node*> Demangler::demangleStructorIdentifier(std::string_view&, bool IsDestructor) {
     ParseScope Scope(*this);
     if (!Scope)
-        return {};
-    StructorIdentifierNode* N = Arena.make<StructorIdentifierNode>();
-    N->IsDestructor = IsDestructor;
+        return ParseError::Budget;
+    Node* N = Arena.make<StructorIdentifierNode>();
+    N->as<StructorIdentifierNode>().IsDestructor = IsDestructor;
     return N;
 }
 
-inline ConversionOperatorIdentifierNode* Demangler::demangleConversionOperatorIdentifier(std::string_view&) {
+[[nodiscard]] inline ParseResult<Node*> Demangler::demangleConversionOperatorIdentifier(std::string_view&) {
     ParseScope Scope(*this);
     if (!Scope)
-        return {};
-    ConversionOperatorIdentifierNode* N = Arena.make<ConversionOperatorIdentifierNode>();
+        return ParseError::Budget;
+    Node* N = Arena.make<ConversionOperatorIdentifierNode>();
     return N;
 }
 
-inline LiteralOperatorIdentifierNode* Demangler::demangleLiteralOperatorIdentifier(std::string_view& MangledName) {
+[[nodiscard]] inline ParseResult<Node*> Demangler::demangleLiteralOperatorIdentifier(std::string_view& MangledName) {
     ParseScope Scope(*this);
     if (!Scope)
-        return {};
-    LiteralOperatorIdentifierNode* N = Arena.make<LiteralOperatorIdentifierNode>();
-    N->Name = demangleSimpleString(MangledName, /*Memorize=*/false);
+        return ParseError::Budget;
+    Node* N = Arena.make<LiteralOperatorIdentifierNode>();
+    auto const NameResult = demangleSimpleString(MangledName, /*Memorize=*/false);
+    if (!NameResult)
+        return NameResult.error();
+    N->as<LiteralOperatorIdentifierNode>().Name = *NameResult;
     return N;
 }
 
-inline IntrinsicFunctionKind Demangler::translateIntrinsicFunctionCode(char CH, FunctionIdentifierCodeGroup Group) {
+[[nodiscard]] inline ParseResult<IntrinsicFunctionKind> Demangler::translateIntrinsicFunctionCode(
+    char CH, FunctionIdentifierCodeGroup Group) {
     ParseScope Scope(*this);
     if (!Scope)
-        return {};
+        return ParseError::Budget;
     using IFK = IntrinsicFunctionKind;
     if (!(CH >= '0' && CH <= '9') && !(CH >= 'A' && CH <= 'Z')) {
-        Error = true;
-        return IFK::None;
+        return ParseError::Invalid;
     }
 
     // Not all ? identifiers are intrinsics *functions*.  This function only maps
@@ -929,63 +965,45 @@ inline IntrinsicFunctionKind Demangler::translateIntrinsicFunctionCode(char CH, 
     case FunctionIdentifierCodeGroup::DoubleUnder:
         return DoubleUnder[Index];
     }
-    Error = true;
-    return {};
+    return ParseError::Invalid;
 }
 
-inline IdentifierNode* Demangler::demangleFunctionIdentifierCode(std::string_view& MangledName,
-                                                                 FunctionIdentifierCodeGroup Group) {
+[[nodiscard]] inline ParseResult<Node*> Demangler::demangleFunctionIdentifierCode(std::string_view& MangledName,
+                                                                                  FunctionIdentifierCodeGroup Group) {
     ParseScope Scope(*this);
     if (!Scope)
-        return {};
+        return ParseError::Budget;
     if (MangledName.empty()) {
-        Error = true;
-        return nullptr;
+        return ParseError::Invalid;
     }
-    const char CH = MangledName.front();
-    switch (Group) {
-    case FunctionIdentifierCodeGroup::Basic:
-        MangledName.remove_prefix(1);
-        switch (CH) {
-        case '0':
-        case '1':
+    char const CH = popFront(MangledName);
+    if (Group == FunctionIdentifierCodeGroup::Basic) {
+        if (CH == '0' || CH == '1')
             return demangleStructorIdentifier(MangledName, CH == '1');
-        case 'B':
+        if (CH == 'B')
             return demangleConversionOperatorIdentifier(MangledName);
-        default:
-            return Arena.make<IntrinsicFunctionIdentifierNode>(translateIntrinsicFunctionCode(CH, Group));
-        }
-    case FunctionIdentifierCodeGroup::Under:
-        MangledName.remove_prefix(1);
-        return Arena.make<IntrinsicFunctionIdentifierNode>(translateIntrinsicFunctionCode(CH, Group));
-    case FunctionIdentifierCodeGroup::DoubleUnder:
-        MangledName.remove_prefix(1);
-        switch (CH) {
-        case 'K':
-            return demangleLiteralOperatorIdentifier(MangledName);
-        default:
-            return Arena.make<IntrinsicFunctionIdentifierNode>(translateIntrinsicFunctionCode(CH, Group));
-        }
     }
-
-    Error = true;
-    return {};
+    if (Group == FunctionIdentifierCodeGroup::DoubleUnder && CH == 'K')
+        return demangleLiteralOperatorIdentifier(MangledName);
+    auto const KindResult = translateIntrinsicFunctionCode(CH, Group);
+    if (!KindResult)
+        return KindResult.error();
+    IntrinsicFunctionKind Kind = *KindResult;
+    return Arena.make<IntrinsicFunctionIdentifierNode>(Kind);
 }
 
-inline SymbolNode* Demangler::demangleEncodedSymbol(std::string_view& MangledName, QualifiedNameNode* Name) {
+[[nodiscard]] inline ParseResult<Node*> Demangler::demangleEncodedSymbol(std::string_view& MangledName, Node* Name) {
     ParseScope Scope(*this);
     if (!Scope)
-        return {};
+        return ParseError::Budget;
     if (MangledName.empty()) {
-        Error = true;
-        return nullptr;
+        return ParseError::Invalid;
     }
 
     // ARM64EC inserts its hybrid marker after the complete name.
     consumeFront(MangledName, "$$h");
     if (MangledName.empty()) {
-        Error = true;
-        return nullptr;
+        return ParseError::Invalid;
     }
 
     // Read a variable.
@@ -995,62 +1013,69 @@ inline SymbolNode* Demangler::demangleEncodedSymbol(std::string_view& MangledNam
     case '2':
     case '3':
     case '4': {
-        StorageClass SC = demangleVariableStorageClass(MangledName);
+        auto const SCResult = demangleVariableStorageClass(MangledName);
+        if (!SCResult)
+            return SCResult.error();
+        StorageClass SC = *SCResult;
         return demangleVariableEncoding(MangledName, SC);
     }
     }
-    FunctionSymbolNode* FSN = demangleFunctionEncoding(MangledName);
+    auto const FSNResult = demangleFunctionEncoding(MangledName);
+    if (!FSNResult)
+        return FSNResult.error();
+    Node* FSN = *FSNResult;
 
-    IdentifierNode* UQN = Name->getUnqualifiedIdentifier();
+    Node* UQN = Name->getUnqualifiedIdentifier();
     if (UQN->kind() == NodeKind::ConversionOperatorIdentifier) {
-        ConversionOperatorIdentifierNode* COIN = static_cast<ConversionOperatorIdentifierNode*>(UQN);
+        Node* COIN = UQN;
         if (FSN)
-            COIN->TargetType = FSN->Signature->ReturnType;
+            COIN->as<ConversionOperatorIdentifierNode>().TargetType =
+                FSN->as<FunctionSymbolNode>().Signature->signature().ReturnType;
     }
     return FSN;
 }
 
-inline SymbolNode* Demangler::demangleDeclarator(std::string_view& MangledName) {
+[[nodiscard]] inline ParseResult<Node*> Demangler::demangleDeclarator(std::string_view& MangledName) {
     ParseScope Scope(*this);
     if (!Scope)
-        return {};
+        return ParseError::Budget;
     // What follows is a main symbol name. This may include namespaces or class
     // back references.
-    QualifiedNameNode* QN = demangleFullyQualifiedSymbolName(MangledName);
-    if (Error)
-        return nullptr;
+    auto const QNResult = demangleFullyQualifiedSymbolName(MangledName);
+    if (!QNResult)
+        return QNResult.error();
+    Node* QN = *QNResult;
 
-    SymbolNode* Symbol = demangleEncodedSymbol(MangledName, QN);
-    if (Error)
-        return nullptr;
-    Symbol->Name = QN;
+    auto const SymbolResult = demangleEncodedSymbol(MangledName, QN);
+    if (!SymbolResult)
+        return SymbolResult.error();
+    Node* Symbol = *SymbolResult;
 
-    IdentifierNode* UQN = QN->getUnqualifiedIdentifier();
+    Symbol->symbol().Name = QN;
+
+    Node* UQN = QN->getUnqualifiedIdentifier();
     if (UQN->kind() == NodeKind::ConversionOperatorIdentifier) {
-        ConversionOperatorIdentifierNode* COIN = static_cast<ConversionOperatorIdentifierNode*>(UQN);
-        if (!COIN->TargetType) {
-            Error = true;
-            return nullptr;
+        Node* COIN = UQN;
+        if (!COIN->as<ConversionOperatorIdentifierNode>().TargetType) {
+            return ParseError::Invalid;
         }
     }
     return Symbol;
 }
 
-inline SymbolNode* Demangler::demangleMD5Name(std::string_view& MangledName) {
+[[nodiscard]] inline ParseResult<Node*> Demangler::demangleMD5Name(std::string_view& MangledName) {
     ParseScope Scope(*this);
     if (!Scope)
-        return {};
+        return ParseError::Budget;
     if (!(startsWith(MangledName, "??@"))) {
-        Error = true;
-        return {};
+        return ParseError::Invalid;
     }
     // This is an MD5 mangled name.  We can't demangle it, just return the
     // mangled name.
     // An MD5 mangled name is ??@ followed by 32 characters and a terminating @.
     size_t MD5Last = MangledName.find('@', std::string_view("??@").size());
     if (MD5Last == std::string_view::npos) {
-        Error = true;
-        return nullptr;
+        return ParseError::Invalid;
     }
     const char* Start = MangledName.data();
     const size_t StartSize = MangledName.size();
@@ -1069,40 +1094,40 @@ inline SymbolNode* Demangler::demangleMD5Name(std::string_view& MangledName) {
     consumeFront(MangledName, "??_R4@");
 
     if (!(MangledName.size() < StartSize)) {
-        Error = true;
-        return {};
+        return ParseError::Invalid;
     }
     const size_t Count = StartSize - MangledName.size();
     std::string_view MD5(Start, Count);
-    SymbolNode* S = Arena.make<SymbolNode>(NodeKind::Md5Symbol);
-    S->Name = synthesizeQualifiedName(Arena, MD5);
+    Node* S = Arena.make<Md5SymbolNode>();
+    S->symbol().Name = synthesizeQualifiedName(Arena, MD5);
 
     return S;
 }
 
-inline SymbolNode* Demangler::demangleTypeinfoName(std::string_view& MangledName) {
+[[nodiscard]] inline ParseResult<Node*> Demangler::demangleTypeinfoName(std::string_view& MangledName) {
     ParseScope Scope(*this);
     if (!Scope)
-        return {};
+        return ParseError::Budget;
     if (!(startsWith(MangledName, '.'))) {
-        Error = true;
-        return {};
+        return ParseError::Invalid;
     }
     consumeFront(MangledName, '.');
 
-    TypeNode* T = demangleType(MangledName, QualifierMangleMode::Result);
-    if (Error || !MangledName.empty()) {
-        Error = true;
-        return nullptr;
+    auto const TResult = demangleType(MangledName, QualifierMangleMode::Result);
+    if (!TResult)
+        return TResult.error();
+    Node* T = *TResult;
+    if (!MangledName.empty()) {
+        return ParseError::Invalid;
     }
     return synthesizeType(Arena, T, "`RTTI Type Descriptor Name'");
 }
 
 // Parser entry point.
-inline SymbolNode* Demangler::parse(std::string_view& MangledName) {
+[[nodiscard]] inline ParseResult<Node*> Demangler::parse(std::string_view& MangledName) {
     ParseScope Scope(*this);
     if (!Scope)
-        return {};
+        return ParseError::Budget;
     // Typeinfo names are strings stored in RTTI data. They're not symbol names.
     // It's still useful to demangle them. They're the only demangled entity
     // that doesn't start with a "?" but a ".".
@@ -1114,16 +1139,18 @@ inline SymbolNode* Demangler::parse(std::string_view& MangledName) {
 
     // MSVC-style mangled symbols must start with '?'.
     if (!startsWith(MangledName, '?')) {
-        Error = true;
-        return nullptr;
+        return ParseError::Invalid;
     }
 
     consumeFront(MangledName, '?');
 
     // ?$ is a template instantiation, but all other names that start with ? are
     // operators / special names.
-    if (SymbolNode* SI = demangleSpecialIntrinsic(MangledName))
-        return SI;
+    auto const SIResult = demangleSpecialIntrinsic(MangledName);
+    if (!SIResult)
+        return SIResult.error();
+    if (*SIResult)
+        return SIResult;
 
     return demangleDeclarator(MangledName);
 }
@@ -1135,43 +1162,44 @@ inline SymbolNode* Demangler::parse(std::string_view& MangledName) {
 //                 ::= 3  # global
 //                 ::= 4  # static local
 
-inline VariableSymbolNode* Demangler::demangleVariableEncoding(std::string_view& MangledName, StorageClass SC) {
+[[nodiscard]] inline ParseResult<Node*> Demangler::demangleVariableEncoding(std::string_view& MangledName,
+                                                                            StorageClass SC) {
     ParseScope Scope(*this);
     if (!Scope)
-        return {};
-    VariableSymbolNode* VSN = Arena.make<VariableSymbolNode>();
+        return ParseError::Budget;
+    Node* VSN = Arena.make<VariableSymbolNode>();
 
-    VSN->Type = demangleType(MangledName, QualifierMangleMode::Drop);
-    VSN->SC = SC;
+    auto const TypeResult = demangleType(MangledName, QualifierMangleMode::Drop);
+    if (!TypeResult)
+        return TypeResult.error();
+    auto& Variable = VSN->as<VariableSymbolNode>();
+    Variable.Type = *TypeResult;
+    Variable.SC = SC;
 
-    if (Error)
-        return nullptr;
-
-    // <variable-type> ::= <type> <cvr-qualifiers>
-    //                 ::= <type> <pointee-cvr-qualifiers> # pointers, references
-    switch (VSN->Type->kind()) {
-    case NodeKind::PointerType: {
-        PointerTypeNode* PTN = static_cast<PointerTypeNode*>(VSN->Type);
-
-        Qualifiers ExtraChildQuals = Q_None;
-        PTN->Quals = Qualifiers(VSN->Type->Quals | demanglePointerExtQualifiers(MangledName));
-
-        bool IsMember = false;
-        std::tie(ExtraChildQuals, IsMember) = demangleQualifiers(MangledName);
-
-        if (PTN->ClassParent) {
-            QualifiedNameNode* BackRefName = demangleFullyQualifiedTypeName(MangledName);
-            (void)BackRefName;
+    // For pointers, the final qualifiers belong to the pointee instead.
+    if (Variable.Type->kind() == NodeKind::PointerType) {
+        auto& Pointer = Variable.Type->as<PointerTypeNode>();
+        auto const Ext = demanglePointerExtQualifiers(MangledName);
+        if (!Ext)
+            return Ext.error();
+        Pointer.Spec.Quals = Qualifiers(Pointer.Spec.Quals | *Ext);
+        auto const Child = demangleQualifiers(MangledName);
+        if (!Child)
+            return Child.error();
+        if (Pointer.ClassParent) {
+            auto const Parent = demangleFullyQualifiedTypeName(MangledName);
+            if (!Parent)
+                return Parent.error();
         }
-        PTN->Pointee->Quals = Qualifiers(PTN->Pointee->Quals | ExtraChildQuals);
-
-        break;
+        auto& Pointee = Pointer.Pointee->type();
+        Pointee.Quals = Qualifiers(Pointee.Quals | (*Child).first);
     }
-    default:
-        VSN->Type->Quals = demangleQualifiers(MangledName).first;
-        break;
+    else {
+        auto const Quals = demangleQualifiers(MangledName);
+        if (!Quals)
+            return Quals.error();
+        Variable.Type->type().Quals = (*Quals).first;
     }
-
     return VSN;
 }
 
@@ -1186,16 +1214,16 @@ inline VariableSymbolNode* Demangler::demangleVariableEncoding(std::string_view&
 //                        ::= <hex digit>+ @  # when Number == 0 or >= 10
 //
 // <hex-digit>            ::= [A-P]           # A = 0, B = 1, ...
-inline std::pair<uint64_t, bool> Demangler::demangleNumber(std::string_view& MangledName) {
+[[nodiscard]] inline ParseResult<std::pair<uint64_t, bool>> Demangler::demangleNumber(std::string_view& MangledName) {
     ParseScope Scope(*this);
     if (!Scope)
-        return {};
+        return ParseError::Budget;
     bool IsNegative = consumeFront(MangledName, '?');
 
     if (startsWithDigit(MangledName)) {
         uint64_t Ret = MangledName[0] - '0' + 1;
         MangledName.remove_prefix(1);
-        return {Ret, IsNegative};
+        return std::pair{Ret, IsNegative};
     }
 
     uint64_t Ret = 0;
@@ -1203,12 +1231,11 @@ inline std::pair<uint64_t, bool> Demangler::demangleNumber(std::string_view& Man
         char C = MangledName[i];
         if (C == '@') {
             MangledName.remove_prefix(i + 1);
-            return {Ret, IsNegative};
+            return std::pair{Ret, IsNegative};
         }
         if ('A' <= C && C <= 'P') {
             if (Ret > (std::numeric_limits<uint64_t>::max() >> 4)) {
-                Error = true;
-                return {};
+                return ParseError::Invalid;
             }
             Ret = (Ret << 4) + static_cast<uint64_t>(C - 'A');
             continue;
@@ -1216,33 +1243,37 @@ inline std::pair<uint64_t, bool> Demangler::demangleNumber(std::string_view& Man
         break;
     }
 
-    Error = true;
-    return {0ULL, false};
+    return ParseError::Invalid;
 }
 
-inline uint64_t Demangler::demangleUnsigned(std::string_view& MangledName) {
+[[nodiscard]] inline ParseResult<uint64_t> Demangler::demangleUnsigned(std::string_view& MangledName) {
     ParseScope Scope(*this);
     if (!Scope)
-        return {};
+        return ParseError::Budget;
     bool IsNegative = false;
     uint64_t Number = 0;
-    std::tie(Number, IsNegative) = demangleNumber(MangledName);
+    auto const NumberResult = demangleNumber(MangledName);
+    if (!NumberResult)
+        return NumberResult.error();
+    std::tie(Number, IsNegative) = *NumberResult;
     if (IsNegative)
-        Error = true;
+        return ParseError::Invalid;
     return Number;
 }
 
-inline int64_t Demangler::demangleSigned(std::string_view& MangledName) {
+[[nodiscard]] inline ParseResult<int64_t> Demangler::demangleSigned(std::string_view& MangledName) {
     ParseScope Scope(*this);
     if (!Scope)
-        return {};
+        return ParseError::Budget;
     bool IsNegative = false;
     uint64_t Number = 0;
-    std::tie(Number, IsNegative) = demangleNumber(MangledName);
+    auto const NumberResult = demangleNumber(MangledName);
+    if (!NumberResult)
+        return NumberResult.error();
+    std::tie(Number, IsNegative) = *NumberResult;
     constexpr auto SignedMax = static_cast<uint64_t>(std::numeric_limits<int64_t>::max());
-    if (Error || Number > SignedMax + static_cast<uint64_t>(IsNegative)) {
-        Error = true;
-        return 0;
+    if (Number > SignedMax + static_cast<uint64_t>(IsNegative)) {
+        return ParseError::Invalid;
     }
     if (IsNegative && Number == SignedMax + 1)
         return std::numeric_limits<int64_t>::min();
@@ -1252,74 +1283,74 @@ inline int64_t Demangler::demangleSigned(std::string_view& MangledName) {
 
 // First 10 strings can be referenced by special BackReferences ?0, ?1, ..., ?9.
 // Memorize it.
-inline void Demangler::memorizeString(std::string_view S) {
+[[nodiscard]] inline ParseResult<Parsed> Demangler::memorizeString(std::string_view S) {
     ParseScope Scope(*this);
     if (!Scope)
-        return;
+        return ParseError::Budget;
     if (Backrefs.NamesCount >= BackrefContext::Max)
-        return;
+        return Parsed{};
     for (size_t i = 0; i < Backrefs.NamesCount; ++i)
-        if (S == Backrefs.Names[i]->Name)
-            return;
-    NamedIdentifierNode* N = Arena.make<NamedIdentifierNode>();
-    N->Name = S;
+        if (S == Backrefs.Names[i]->as<NamedIdentifierNode>().Name)
+            return Parsed{};
+    Node* N = Arena.make<NamedIdentifierNode>();
+    N->as<NamedIdentifierNode>().Name = S;
     Backrefs.Names[Backrefs.NamesCount++] = N;
+    return Parsed{};
 }
 
-inline NamedIdentifierNode* Demangler::demangleBackRefName(std::string_view& MangledName) {
+[[nodiscard]] inline ParseResult<Node*> Demangler::demangleBackRefName(std::string_view& MangledName) {
     ParseScope Scope(*this);
     if (!Scope)
-        return {};
+        return ParseError::Budget;
     if (!(startsWithDigit(MangledName))) {
-        Error = true;
-        return {};
+        return ParseError::Invalid;
     }
 
     size_t I = MangledName[0] - '0';
     if (I >= Backrefs.NamesCount) {
-        Error = true;
-        return nullptr;
+        return ParseError::Invalid;
     }
 
     MangledName.remove_prefix(1);
     return Backrefs.Names[I];
 }
 
-inline void Demangler::memorizeIdentifier(IdentifierNode* Identifier) {
+[[nodiscard]] inline ParseResult<Parsed> Demangler::memorizeIdentifier(Node* Identifier) {
     ParseScope Scope(*this);
     if (!Scope)
-        return;
+        return ParseError::Budget;
     // Render this class template name into a string buffer so that we can
     // memorize it for the purpose of back-referencing.
     OutputBuffer OB;
-    Identifier->output(OB, OF_Default);
-    std::string_view Owned = copyString(OB);
-    memorizeString(Owned);
-    if (OB.failed())
-        Error = true;
+    output(*Identifier, OB, OF_Default);
+    auto const OwnedResult = copyString(OB);
+    if (!OwnedResult)
+        return OwnedResult.error();
+    return memorizeString(*OwnedResult);
 }
 
-inline IdentifierNode* Demangler::demangleTemplateInstantiationName(std::string_view& MangledName,
-                                                                    NameBackrefBehavior NBB) {
+[[nodiscard]] inline ParseResult<Node*> Demangler::demangleTemplateInstantiationName(std::string_view& MangledName,
+                                                                                     NameBackrefBehavior NBB) {
     ParseScope Scope(*this);
     if (!Scope)
-        return {};
+        return ParseError::Budget;
     if (!(startsWith(MangledName, "?$"))) {
-        Error = true;
-        return {};
+        return ParseError::Invalid;
     }
     consumeFront(MangledName, "?$");
 
-    BackrefContext OuterContext;
-    std::swap(OuterContext, Backrefs);
-
-    IdentifierNode* Identifier = demangleUnqualifiedSymbolName(MangledName, NBB_Simple);
-    if (!Error)
-        Identifier->TemplateParams = demangleTemplateParameterList(MangledName);
-
-    std::swap(OuterContext, Backrefs);
-    if (Error)
-        return nullptr;
+    Node* Identifier = nullptr;
+    {
+        BackrefScope Local{Backrefs};
+        auto const IdentifierResult = demangleUnqualifiedSymbolName(MangledName, NBB_Simple);
+        if (!IdentifierResult)
+            return IdentifierResult.error();
+        Identifier = *IdentifierResult;
+        auto const TemplateParamsResult = demangleTemplateParameterList(MangledName);
+        if (!TemplateParamsResult)
+            return TemplateParamsResult.error();
+        Identifier->identifier().TemplateParams = *TemplateParamsResult;
+    }
 
     if (NBB & NBB_Template) {
         // NBB_Template is only set for types and non-leaf names ("a::" in "a::b").
@@ -1327,26 +1358,28 @@ inline IdentifierNode* Demangler::demangleTemplateInstantiationName(std::string_
         // reject them in NBB_Template contexts.
         if (Identifier->kind() == NodeKind::ConversionOperatorIdentifier ||
             Identifier->kind() == NodeKind::StructorIdentifier) {
-            Error = true;
-            return nullptr;
+            return ParseError::Invalid;
         }
 
-        memorizeIdentifier(Identifier);
+        auto const MemorizeIdentifierResult = memorizeIdentifier(Identifier);
+        if (!MemorizeIdentifierResult)
+            return MemorizeIdentifierResult.error();
     }
 
     return Identifier;
 }
 
-inline NamedIdentifierNode* Demangler::demangleSimpleName(std::string_view& MangledName, bool Memorize) {
+[[nodiscard]] inline ParseResult<Node*> Demangler::demangleSimpleName(std::string_view& MangledName, bool Memorize) {
     ParseScope Scope(*this);
     if (!Scope)
-        return {};
-    std::string_view S = demangleSimpleString(MangledName, Memorize);
-    if (Error)
-        return nullptr;
+        return ParseError::Budget;
+    auto const SResult = demangleSimpleString(MangledName, Memorize);
+    if (!SResult)
+        return SResult.error();
+    std::string_view S = *SResult;
 
-    NamedIdentifierNode* Name = Arena.make<NamedIdentifierNode>();
-    Name->Name = S;
+    Node* Name = Arena.make<NamedIdentifierNode>();
+    Name->as<NamedIdentifierNode>().Name = S;
     return Name;
 }
 
@@ -1358,13 +1391,12 @@ inline uint8_t rebasedHexDigitToNumber(char C) {
     return (C <= 'J') ? (C - 'A') : (10 + C - 'K');
 }
 
-inline uint8_t Demangler::demangleCharLiteral(std::string_view& MangledName) {
+[[nodiscard]] inline ParseResult<uint8_t> Demangler::demangleCharLiteral(std::string_view& MangledName) {
     ParseScope Scope(*this);
     if (!Scope)
-        return {};
-    if (!(!MangledName.empty())) {
-        Error = true;
-        return {};
+        return ParseError::Budget;
+    if (MangledName.empty()) {
+        return ParseError::Invalid;
     }
     if (!startsWith(MangledName, '?')) {
         const uint8_t F = MangledName.front();
@@ -1374,15 +1406,15 @@ inline uint8_t Demangler::demangleCharLiteral(std::string_view& MangledName) {
 
     MangledName.remove_prefix(1);
     if (MangledName.empty())
-        goto CharLiteralError;
+        return ParseError::Invalid;
 
     if (consumeFront(MangledName, '$')) {
         // Two hex digits
         if (MangledName.size() < 2)
-            goto CharLiteralError;
+            return ParseError::Invalid;
         std::string_view Nibbles = MangledName.substr(0, 2);
         if (!isRebasedHexDigit(Nibbles[0]) || !isRebasedHexDigit(Nibbles[1]))
-            goto CharLiteralError;
+            return ParseError::Invalid;
         // Don't append the null terminator.
         uint8_t C1 = rebasedHexDigitToNumber(Nibbles[0]);
         uint8_t C2 = rebasedHexDigitToNumber(Nibbles[1]);
@@ -1415,29 +1447,27 @@ inline uint8_t Demangler::demangleCharLiteral(std::string_view& MangledName) {
         return C;
     }
 
-CharLiteralError:
-    Error = true;
-    return '\0';
+    return ParseError::Invalid;
 }
 
-inline wchar_t Demangler::demangleWcharLiteral(std::string_view& MangledName) {
+[[nodiscard]] inline ParseResult<wchar_t> Demangler::demangleWcharLiteral(std::string_view& MangledName) {
     ParseScope Scope(*this);
     if (!Scope)
-        return {};
+        return ParseError::Budget;
     uint8_t C1, C2;
 
-    C1 = demangleCharLiteral(MangledName);
-    if (Error || MangledName.empty())
-        goto WCharLiteralError;
-    C2 = demangleCharLiteral(MangledName);
-    if (Error)
-        goto WCharLiteralError;
+    auto const C1Result = demangleCharLiteral(MangledName);
+    if (!C1Result)
+        return C1Result.error();
+    C1 = *C1Result;
+    if (MangledName.empty())
+        return ParseError::Invalid;
+    auto const C2Result = demangleCharLiteral(MangledName);
+    if (!C2Result)
+        return C2Result.error();
+    C2 = *C2Result;
 
     return ((wchar_t)C1 << 8) | (wchar_t)C2;
-
-WCharLiteralError:
-    Error = true;
-    return L'\0';
 }
 
 inline void writeHexDigit(char* Buffer, uint8_t Digit) {
@@ -1575,32 +1605,39 @@ inline unsigned decodeMultiByteChar(const uint8_t* StringBytes, unsigned CharInd
     return Result;
 }
 
-inline FunctionSymbolNode* Demangler::demangleVcallThunkNode(std::string_view& MangledName) {
+[[nodiscard]] inline ParseResult<Node*> Demangler::demangleVcallThunkNode(std::string_view& MangledName) {
     ParseScope Scope(*this);
     if (!Scope)
-        return {};
-    FunctionSymbolNode* FSN = Arena.make<FunctionSymbolNode>();
-    VcallThunkIdentifierNode* VTIN = Arena.make<VcallThunkIdentifierNode>();
-    FSN->Signature = Arena.make<ThunkSignatureNode>();
-    FSN->Signature->FunctionClass = FC_NoParameterList;
+        return ParseError::Budget;
+    Node* FSN = Arena.make<FunctionSymbolNode>();
+    Node* VTIN = Arena.make<VcallThunkIdentifierNode>();
+    FSN->as<FunctionSymbolNode>().Signature = Arena.make<ThunkSignatureNode>();
+    FSN->as<FunctionSymbolNode>().Signature->signature().FunctionClass = FC_NoParameterList;
 
-    FSN->Name = demangleNameScopeChain(MangledName, VTIN);
-    if (!Error)
-        Error = !consumeFront(MangledName, "$B");
-    if (!Error)
-        VTIN->OffsetInVTable = demangleUnsigned(MangledName);
-    if (!Error)
-        Error = !consumeFront(MangledName, 'A');
-    if (!Error)
-        FSN->Signature->CallConvention = demangleCallingConvention(MangledName);
-    return (Error) ? nullptr : FSN;
+    auto const NameResult = demangleNameScopeChain(MangledName, VTIN);
+    if (!NameResult)
+        return NameResult.error();
+    FSN->symbol().Name = *NameResult;
+    if (!consumeFront(MangledName, "$B"))
+        return ParseError::Invalid;
+    auto const OffsetInVTableResult = demangleUnsigned(MangledName);
+    if (!OffsetInVTableResult)
+        return OffsetInVTableResult.error();
+    VTIN->as<VcallThunkIdentifierNode>().OffsetInVTable = *OffsetInVTableResult;
+    if (!consumeFront(MangledName, 'A'))
+        return ParseError::Invalid;
+    auto const CallConventionResult = demangleCallingConvention(MangledName);
+    if (!CallConventionResult)
+        return CallConventionResult.error();
+    FSN->as<FunctionSymbolNode>().Signature->signature().CallConvention = *CallConventionResult;
+    return FSN;
 }
 
-inline EncodedStringLiteralNode* Demangler::demangleStringLiteral(std::string_view& MangledName) {
+[[nodiscard]] inline ParseResult<Node*> Demangler::demangleStringLiteral(std::string_view& MangledName) {
     ParseScope Scope(*this);
     if (!Scope)
-        return {};
-    // This function uses goto, so declare all variables up front.
+        return ParseError::Budget;
+
     OutputBuffer OB;
     std::string_view CRC;
     uint64_t StringByteSize;
@@ -1609,13 +1646,13 @@ inline EncodedStringLiteralNode* Demangler::demangleStringLiteral(std::string_vi
     size_t CrcEndPos = 0;
     char F;
 
-    EncodedStringLiteralNode* Result = Arena.make<EncodedStringLiteralNode>();
+    Node* Result = Arena.make<EncodedStringLiteralNode>();
 
     // Prefix indicating the beginning of a string literal
     if (!consumeFront(MangledName, "@_"))
-        goto StringLiteralError;
+        return ParseError::Invalid;
     if (MangledName.empty())
-        goto StringLiteralError;
+        return ParseError::Invalid;
 
     // Char Type (regular or wchar_t)
     F = MangledName.front();
@@ -1627,42 +1664,46 @@ inline EncodedStringLiteralNode* Demangler::demangleStringLiteral(std::string_vi
     case '0':
         break;
     default:
-        goto StringLiteralError;
+        return ParseError::Invalid;
     }
 
     // Encoded Length
-    std::tie(StringByteSize, IsNegative) = demangleNumber(MangledName);
-    if (Error || IsNegative || StringByteSize < (IsWcharT ? 2 : 1))
-        goto StringLiteralError;
+    auto const NumberResult = demangleNumber(MangledName);
+    if (!NumberResult)
+        return NumberResult.error();
+    std::tie(StringByteSize, IsNegative) = *NumberResult;
+    if (IsNegative || StringByteSize < (IsWcharT ? 2 : 1))
+        return ParseError::Invalid;
 
     // CRC 32 (always 8 characters plus a terminator)
     CrcEndPos = MangledName.find('@');
     if (CrcEndPos == std::string_view::npos)
-        goto StringLiteralError;
+        return ParseError::Invalid;
     CRC = MangledName.substr(0, CrcEndPos);
     MangledName.remove_prefix(CrcEndPos + 1);
     if (MangledName.empty())
-        goto StringLiteralError;
+        return ParseError::Invalid;
 
     if (IsWcharT) {
-        Result->Char = CharKind::Wchar;
+        Result->as<EncodedStringLiteralNode>().Char = CharKind::Wchar;
         if (StringByteSize > 64)
-            Result->IsTruncated = true;
+            Result->as<EncodedStringLiteralNode>().IsTruncated = true;
 
         while (!consumeFront(MangledName, '@')) {
             // For a wide string StringByteSize has to have an even length.
             if (StringByteSize % 2 != 0)
-                goto StringLiteralError;
+                return ParseError::Invalid;
             if (StringByteSize == 0)
-                goto StringLiteralError;
+                return ParseError::Invalid;
             if (MangledName.size() < 2)
-                goto StringLiteralError;
-            wchar_t W = demangleWcharLiteral(MangledName);
-            if (StringByteSize != 2 || Result->IsTruncated)
+                return ParseError::Invalid;
+            auto const WResult = demangleWcharLiteral(MangledName);
+            if (!WResult)
+                return WResult.error();
+            wchar_t W = *WResult;
+            if (StringByteSize != 2 || Result->as<EncodedStringLiteralNode>().IsTruncated)
                 outputEscapedChar(OB, W);
             StringByteSize -= 2;
-            if (Error)
-                goto StringLiteralError;
         }
     }
     else {
@@ -1674,58 +1715,55 @@ inline EncodedStringLiteralNode* Demangler::demangleStringLiteral(std::string_vi
         unsigned BytesDecoded = 0;
         while (!consumeFront(MangledName, '@')) {
             if (MangledName.size() < 1 || BytesDecoded >= MaxStringByteLength)
-                goto StringLiteralError;
-            StringBytes[BytesDecoded++] = demangleCharLiteral(MangledName);
+                return ParseError::Invalid;
+            auto const CharLiteralResult = demangleCharLiteral(MangledName);
+            if (!CharLiteralResult)
+                return CharLiteralResult.error();
+            StringBytes[BytesDecoded++] = *CharLiteralResult;
         }
 
         if (StringByteSize > BytesDecoded)
-            Result->IsTruncated = true;
+            Result->as<EncodedStringLiteralNode>().IsTruncated = true;
 
         unsigned CharBytes = guessCharByteSize(StringBytes, BytesDecoded, StringByteSize);
-        if (!(StringByteSize % CharBytes == 0)) {
-            Error = true;
-            return {};
+        if (StringByteSize % CharBytes != 0) {
+            return ParseError::Invalid;
         }
         switch (CharBytes) {
         case 1:
-            Result->Char = CharKind::Char;
+            Result->as<EncodedStringLiteralNode>().Char = CharKind::Char;
             break;
         case 2:
-            Result->Char = CharKind::Char16;
+            Result->as<EncodedStringLiteralNode>().Char = CharKind::Char16;
             break;
         case 4:
-            Result->Char = CharKind::Char32;
+            Result->as<EncodedStringLiteralNode>().Char = CharKind::Char32;
             break;
         default:
-            Error = true;
-            return {};
+            return ParseError::Invalid;
         }
         const unsigned NumChars = BytesDecoded / CharBytes;
         for (unsigned CharIndex = 0; CharIndex < NumChars; ++CharIndex) {
             unsigned NextChar = decodeMultiByteChar(StringBytes, CharIndex, CharBytes);
-            if (CharIndex + 1 < NumChars || Result->IsTruncated)
+            if (CharIndex + 1 < NumChars || Result->as<EncodedStringLiteralNode>().IsTruncated)
                 outputEscapedChar(OB, NextChar);
         }
     }
 
-    Result->DecodedString = copyString(OB);
-    if (OB.failed())
-        Error = true;
+    auto const DecodedStringResult = copyString(OB);
+    if (!DecodedStringResult)
+        return DecodedStringResult.error();
+    Result->as<EncodedStringLiteralNode>().DecodedString = *DecodedStringResult;
     return Result;
-
-StringLiteralError:
-    Error = true;
-    if (OB.failed())
-        Error = true;
-    return nullptr;
 }
 
 // Returns MangledName's prefix before the first '@', or an error if
 // MangledName contains no '@' or the prefix has length 0.
-inline std::string_view Demangler::demangleSimpleString(std::string_view& MangledName, bool Memorize) {
+[[nodiscard]] inline ParseResult<std::string_view> Demangler::demangleSimpleString(std::string_view& MangledName,
+                                                                                   bool Memorize) {
     ParseScope Scope(*this);
     if (!Scope)
-        return {};
+        return ParseError::Budget;
     std::string_view S;
     for (size_t i = 0; i < MangledName.size(); ++i) {
         if (MangledName[i] != '@')
@@ -1735,144 +1773,130 @@ inline std::string_view Demangler::demangleSimpleString(std::string_view& Mangle
         S = MangledName.substr(0, i);
         MangledName.remove_prefix(i + 1);
 
-        if (Memorize)
-            memorizeString(S);
+        if (Memorize) {
+            auto const MemorizeStringResult = memorizeString(S);
+            if (!MemorizeStringResult)
+                return MemorizeStringResult.error();
+        }
         return S;
     }
 
-    Error = true;
-    return {};
+    return ParseError::Invalid;
 }
 
-inline NamedIdentifierNode* Demangler::demangleAnonymousNamespaceName(std::string_view& MangledName) {
+[[nodiscard]] inline ParseResult<Node*> Demangler::demangleAnonymousNamespaceName(std::string_view& MangledName) {
     ParseScope Scope(*this);
     if (!Scope)
-        return {};
+        return ParseError::Budget;
     if (!(startsWith(MangledName, "?A"))) {
-        Error = true;
-        return {};
+        return ParseError::Invalid;
     }
     consumeFront(MangledName, "?A");
 
-    NamedIdentifierNode* Node = Arena.make<NamedIdentifierNode>();
-    Node->Name = "`anonymous namespace'";
+    Node* Node = Arena.make<NamedIdentifierNode>();
+    Node->as<NamedIdentifierNode>().Name = "`anonymous namespace'";
     size_t EndPos = MangledName.find('@');
     if (EndPos == std::string_view::npos) {
-        Error = true;
-        return nullptr;
+        return ParseError::Invalid;
     }
     std::string_view NamespaceKey = MangledName.substr(0, EndPos);
-    memorizeString(NamespaceKey);
+    auto const MemorizeStringResult = memorizeString(NamespaceKey);
+    if (!MemorizeStringResult)
+        return MemorizeStringResult.error();
+
     MangledName = MangledName.substr(EndPos + 1);
     return Node;
 }
 
-inline NamedIdentifierNode* Demangler::demangleLocallyScopedNamePiece(std::string_view& MangledName) {
+[[nodiscard]] inline ParseResult<Node*> Demangler::demangleLocallyScopedNamePiece(std::string_view& MangledName) {
     ParseScope Scope(*this);
     if (!Scope)
-        return {};
+        return ParseError::Budget;
     if (!(startsWithLocalScopePattern(MangledName))) {
-        Error = true;
-        return {};
+        return ParseError::Invalid;
     }
 
-    NamedIdentifierNode* Identifier = Arena.make<NamedIdentifierNode>();
+    Node* Identifier = Arena.make<NamedIdentifierNode>();
     consumeFront(MangledName, '?');
     uint64_t Number = 0;
     bool IsNegative = false;
-    std::tie(Number, IsNegative) = demangleNumber(MangledName);
-    if (!(!IsNegative)) {
-        Error = true;
-        return {};
+    auto const NumberResult = demangleNumber(MangledName);
+    if (!NumberResult)
+        return NumberResult.error();
+    std::tie(Number, IsNegative) = *NumberResult;
+    if (IsNegative) {
+        return ParseError::Invalid;
     }
 
     // One ? to terminate the number
     consumeFront(MangledName, '?');
 
-    if (!(!Error)) {
-        Error = true;
-        return {};
-    }
-    Node* ParentScope = parse(MangledName);
-    if (Error || !ParentScope)
-        return nullptr;
+    auto const ParentScopeResult = parse(MangledName);
+    if (!ParentScopeResult)
+        return ParentScopeResult.error();
+    Node* ParentScope = *ParentScopeResult;
 
     // Render the parent symbol's name into a buffer.
     OutputBuffer OB;
     OB << '`';
-    ParentScope->output(OB, OF_Default);
+    output(*ParentScope, OB, OF_Default);
     OB << '\'';
     OB << "::`" << Number << "'";
 
-    Identifier->Name = copyString(OB);
-    if (OB.failed())
-        Error = true;
+    auto const NameResult = copyString(OB);
+    if (!NameResult)
+        return NameResult.error();
+    Identifier->as<NamedIdentifierNode>().Name = *NameResult;
     return Identifier;
 }
 
 // Parses a type name in the form of A@B@C@@ which represents C::B::A.
-inline QualifiedNameNode* Demangler::demangleFullyQualifiedTypeName(std::string_view& MangledName) {
+[[nodiscard]] inline ParseResult<Node*> Demangler::demangleFullyQualifiedTypeName(std::string_view& MangledName) {
     ParseScope Scope(*this);
     if (!Scope)
-        return {};
-    IdentifierNode* Identifier = demangleUnqualifiedTypeName(MangledName, /*Memorize=*/true);
-    if (Error)
-        return nullptr;
-    if (!(Identifier)) {
-        Error = true;
-        return {};
-    }
-
-    QualifiedNameNode* QN = demangleNameScopeChain(MangledName, Identifier);
-    if (Error)
-        return nullptr;
-    if (!(QN)) {
-        Error = true;
-        return {};
-    }
-    return QN;
+        return ParseError::Budget;
+    auto const IdentifierResult = demangleUnqualifiedTypeName(MangledName, /*Memorize=*/true);
+    if (!IdentifierResult)
+        return IdentifierResult.error();
+    return demangleNameScopeChain(MangledName, *IdentifierResult);
 }
 
 // Parses a symbol name in the form of A@B@C@@ which represents C::B::A.
 // Symbol names have slightly different rules regarding what can appear
 // so we separate out the implementations for flexibility.
-inline QualifiedNameNode* Demangler::demangleFullyQualifiedSymbolName(std::string_view& MangledName) {
+[[nodiscard]] inline ParseResult<Node*> Demangler::demangleFullyQualifiedSymbolName(std::string_view& MangledName) {
     ParseScope Scope(*this);
     if (!Scope)
-        return {};
+        return ParseError::Budget;
     // This is the final component of a symbol name (i.e. the leftmost component
     // of a mangled name.  Since the only possible template instantiation that
     // can appear in this context is a function template, and since those are
     // not saved for the purposes of name backreferences, only backref simple
     // names.
-    IdentifierNode* Identifier = demangleUnqualifiedSymbolName(MangledName, NBB_Simple);
-    if (Error)
-        return nullptr;
+    auto const IdentifierResult = demangleUnqualifiedSymbolName(MangledName, NBB_Simple);
+    if (!IdentifierResult)
+        return IdentifierResult.error();
+    Node* Identifier = *IdentifierResult;
 
-    QualifiedNameNode* QN = demangleNameScopeChain(MangledName, Identifier);
-    if (Error)
-        return nullptr;
+    auto const QNResult = demangleNameScopeChain(MangledName, Identifier);
+    if (!QNResult)
+        return QNResult.error();
+    Node* QN = *QNResult;
 
     if (Identifier->kind() == NodeKind::StructorIdentifier) {
-        if (QN->Components->Nodes.size() < 2) {
-            Error = true;
-            return nullptr;
-        }
-        StructorIdentifierNode* SIN = static_cast<StructorIdentifierNode*>(Identifier);
-        Node* ClassNode = QN->Components->Nodes[QN->Components->Nodes.size() - 2];
-        SIN->Class = static_cast<IdentifierNode*>(ClassNode);
-    }
-    if (!(QN)) {
-        Error = true;
-        return {};
+        auto const& Components = QN->as<QualifiedNameNode>().Components->as<NodeArrayNode>().Nodes;
+        if (Components.size() < 2)
+            return ParseError::Invalid;
+        Identifier->as<StructorIdentifierNode>().Class = Components[Components.size() - 2];
     }
     return QN;
 }
 
-inline IdentifierNode* Demangler::demangleUnqualifiedTypeName(std::string_view& MangledName, bool Memorize) {
+[[nodiscard]] inline ParseResult<Node*> Demangler::demangleUnqualifiedTypeName(std::string_view& MangledName,
+                                                                               bool Memorize) {
     ParseScope Scope(*this);
     if (!Scope)
-        return {};
+        return ParseError::Budget;
     // An inner-most name can be a back-reference, because a fully-qualified name
     // (e.g. Scope + Inner) can contain other fully qualified names inside of
     // them (for example template parameters), and these nested parameters can
@@ -1886,11 +1910,11 @@ inline IdentifierNode* Demangler::demangleUnqualifiedTypeName(std::string_view& 
     return demangleSimpleName(MangledName, Memorize);
 }
 
-inline IdentifierNode* Demangler::demangleUnqualifiedSymbolName(std::string_view& MangledName,
-                                                                NameBackrefBehavior NBB) {
+[[nodiscard]] inline ParseResult<Node*> Demangler::demangleUnqualifiedSymbolName(std::string_view& MangledName,
+                                                                                 NameBackrefBehavior NBB) {
     ParseScope Scope(*this);
     if (!Scope)
-        return {};
+        return ParseError::Budget;
     if (startsWithDigit(MangledName))
         return demangleBackRefName(MangledName);
     if (startsWith(MangledName, "?$"))
@@ -1900,10 +1924,10 @@ inline IdentifierNode* Demangler::demangleUnqualifiedSymbolName(std::string_view
     return demangleSimpleName(MangledName, /*Memorize=*/(NBB & NBB_Simple) != 0);
 }
 
-inline IdentifierNode* Demangler::demangleNameScopePiece(std::string_view& MangledName) {
+[[nodiscard]] inline ParseResult<Node*> Demangler::demangleNameScopePiece(std::string_view& MangledName) {
     ParseScope Scope(*this);
     if (!Scope)
-        return {};
+        return ParseError::Budget;
     if (startsWithDigit(MangledName))
         return demangleBackRefName(MangledName);
 
@@ -1919,34 +1943,35 @@ inline IdentifierNode* Demangler::demangleNameScopePiece(std::string_view& Mangl
     return demangleSimpleName(MangledName, /*Memorize=*/true);
 }
 
-inline QualifiedNameNode* Demangler::demangleNameScopeChain(std::string_view& MangledName,
-                                                            IdentifierNode* UnqualifiedName) {
+[[nodiscard]] inline ParseResult<Node*> Demangler::demangleNameScopeChain(std::string_view& MangledName,
+                                                                          Node* UnqualifiedName) {
     ParseScope Scope(*this);
     if (!Scope)
-        return {};
+        return ParseError::Budget;
     std::vector<Node*> Components{UnqualifiedName};
     while (!consumeFront(MangledName, '@')) {
         if (MangledName.empty()) {
-            Error = true;
-            return nullptr;
+            return ParseError::Invalid;
         }
-        IdentifierNode* Elem = demangleNameScopePiece(MangledName);
-        if (Error)
-            return nullptr;
+        auto const ElemResult = demangleNameScopePiece(MangledName);
+        if (!ElemResult)
+            return ElemResult.error();
+        Node* Elem = *ElemResult;
+
         Components.push_back(Elem);
     }
     std::reverse(Components.begin(), Components.end());
 
-    QualifiedNameNode* QN = Arena.make<QualifiedNameNode>();
-    QN->Components = Arena.make<NodeArrayNode>();
-    QN->Components->Nodes = std::move(Components);
+    Node* QN = Arena.make<QualifiedNameNode>();
+    QN->as<QualifiedNameNode>().Components = Arena.make<NodeArrayNode>();
+    QN->as<QualifiedNameNode>().Components->as<NodeArrayNode>().Nodes = std::move(Components);
     return QN;
 }
 
-inline FuncClass Demangler::demangleFunctionClass(std::string_view& MangledName) {
+[[nodiscard]] inline ParseResult<FuncClass> Demangler::demangleFunctionClass(std::string_view& MangledName) {
     ParseScope Scope(*this);
     if (!Scope)
-        return {};
+        return ParseError::Budget;
     char const F = popFront(MangledName);
     switch (F) {
     case '9':
@@ -2028,17 +2053,15 @@ inline FuncClass Demangler::demangleFunctionClass(std::string_view& MangledName)
     }
     }
 
-    Error = true;
-    return FC_Public;
+    return ParseError::Invalid;
 }
 
-inline CallingConv Demangler::demangleCallingConvention(std::string_view& MangledName) {
+[[nodiscard]] inline ParseResult<CallingConv> Demangler::demangleCallingConvention(std::string_view& MangledName) {
     ParseScope Scope(*this);
     if (!Scope)
-        return {};
+        return ParseError::Budget;
     if (MangledName.empty()) {
-        Error = true;
-        return CallingConv::None;
+        return ParseError::Invalid;
     }
 
     const char F = MangledName.front();
@@ -2073,17 +2096,15 @@ inline CallingConv Demangler::demangleCallingConvention(std::string_view& Mangle
         return CallingConv::SwiftAsync;
     }
 
-    Error = true;
-    return CallingConv::None;
+    return ParseError::Invalid;
 }
 
-inline StorageClass Demangler::demangleVariableStorageClass(std::string_view& MangledName) {
+[[nodiscard]] inline ParseResult<StorageClass> Demangler::demangleVariableStorageClass(std::string_view& MangledName) {
     ParseScope Scope(*this);
     if (!Scope)
-        return {};
+        return ParseError::Budget;
     if (MangledName.empty() || !(MangledName.front() >= '0' && MangledName.front() <= '4')) {
-        Error = true;
-        return {};
+        return ParseError::Invalid;
     }
 
     const char F = MangledName.front();
@@ -2100,17 +2121,16 @@ inline StorageClass Demangler::demangleVariableStorageClass(std::string_view& Ma
     case '4':
         return StorageClass::FunctionLocalStatic;
     }
-    Error = true;
-    return {};
+    return ParseError::Invalid;
 }
 
-inline std::pair<Qualifiers, bool> Demangler::demangleQualifiers(std::string_view& MangledName) {
+[[nodiscard]] inline ParseResult<std::pair<Qualifiers, bool>> Demangler::demangleQualifiers(
+    std::string_view& MangledName) {
     ParseScope Scope(*this);
     if (!Scope)
-        return {};
+        return ParseError::Budget;
     if (MangledName.empty()) {
-        Error = true;
-        return std::make_pair(Q_None, false);
+        return ParseError::Invalid;
     }
 
     const char F = MangledName.front();
@@ -2124,7 +2144,7 @@ inline std::pair<Qualifiers, bool> Demangler::demangleQualifiers(std::string_vie
     case 'S':
         return std::make_pair(Q_Volatile, true);
     case 'T':
-        return std::make_pair(Qualifiers(Q_Const | Q_Volatile), true);
+        return std::make_pair(Q_ConstVolatile, true);
     // Non-Member qualifiers
     case 'A':
         return std::make_pair(Q_None, false);
@@ -2133,142 +2153,166 @@ inline std::pair<Qualifiers, bool> Demangler::demangleQualifiers(std::string_vie
     case 'C':
         return std::make_pair(Q_Volatile, false);
     case 'D':
-        return std::make_pair(Qualifiers(Q_Const | Q_Volatile), false);
+        return std::make_pair(Q_ConstVolatile, false);
     }
-    Error = true;
-    return std::make_pair(Q_None, false);
+    return ParseError::Invalid;
 }
 
 // <variable-type> ::= <type> <cvr-qualifiers>
 //                 ::= <type> <pointee-cvr-qualifiers> # pointers, references
-inline TypeNode* Demangler::demangleType(std::string_view& MangledName, QualifierMangleMode QMM) {
+[[nodiscard]] inline ParseResult<Node*> Demangler::demangleType(std::string_view& MangledName,
+                                                                QualifierMangleMode QMM) {
     ParseScope Scope(*this);
     if (!Scope)
-        return {};
+        return ParseError::Budget;
     Qualifiers Quals = Q_None;
-    bool IsMember = false;
-    if (QMM == QualifierMangleMode::Mangle) {
-        std::tie(Quals, IsMember) = demangleQualifiers(MangledName);
+    if (QMM == QualifierMangleMode::Mangle || (QMM == QualifierMangleMode::Result && consumeFront(MangledName, '?'))) {
+        auto const Prefix = demangleQualifiers(MangledName);
+        if (!Prefix)
+            return Prefix.error();
+        Quals = (*Prefix).first;
     }
-    else if (QMM == QualifierMangleMode::Result) {
-        if (consumeFront(MangledName, '?'))
-            std::tie(Quals, IsMember) = demangleQualifiers(MangledName);
-    }
-
-    if (MangledName.empty()) {
-        Error = true;
-        return nullptr;
-    }
-
-    TypeNode* Ty = nullptr;
-    if (isTagType(MangledName))
-        Ty = demangleClassType(MangledName);
-    else if (isPointerType(MangledName)) {
-        if (isMemberPointer(MangledName, Error))
-            Ty = demangleMemberPointerType(MangledName);
-        else if (!Error)
-            Ty = demanglePointerType(MangledName);
-        else
-            return nullptr;
-    }
-    else if (isArrayType(MangledName))
-        Ty = demangleArrayType(MangledName);
-    else if (isFunctionType(MangledName)) {
-        if (consumeFront(MangledName, "$$A8@@"))
-            Ty = demangleFunctionType(MangledName, true);
-        else {
-            if (!(startsWith(MangledName, "$$A6"))) {
-                Error = true;
-                return {};
-            }
-            consumeFront(MangledName, "$$A6");
-            Ty = demangleFunctionType(MangledName, false);
-        }
-    }
-    else if (isCustomType(MangledName)) {
-        Ty = demangleCustomType(MangledName);
-    }
-    else {
-        Ty = demanglePrimitiveType(MangledName);
-    }
-
-    if (!Ty || Error)
-        return Ty;
-    Ty->Quals = Qualifiers(Ty->Quals | Quals);
+    auto const Ty = demangleUnqualifiedType(MangledName);
+    if (!Ty)
+        return Ty.error();
+    auto& Type = (*Ty)->type();
+    Type.Quals = Qualifiers(Type.Quals | Quals);
     return Ty;
 }
 
-inline bool Demangler::demangleThrowSpecification(std::string_view& MangledName) {
+// Dispatch within demangleType's existing parse budget.
+[[nodiscard]] inline ParseResult<Node*> Demangler::demangleUnqualifiedType(std::string_view& MangledName) {
+    if (MangledName.empty())
+        return ParseError::Invalid;
+    if (isTagType(MangledName))
+        return demangleClassType(MangledName);
+    if (isPointerType(MangledName)) {
+        auto const Member = isMemberPointer(MangledName);
+        if (!Member)
+            return Member.error();
+        return *Member ? demangleMemberPointerType(MangledName) : demanglePointerType(MangledName);
+    }
+    if (isArrayType(MangledName))
+        return demangleArrayType(MangledName);
+    if (isFunctionType(MangledName)) {
+        if (consumeFront(MangledName, "$$A8@@"))
+            return demangleFunctionType(MangledName, true);
+        if (!consumeFront(MangledName, "$$A6"))
+            return ParseError::Invalid;
+        return demangleFunctionType(MangledName, false);
+    }
+    if (isCustomType(MangledName))
+        return demangleCustomType(MangledName);
+    return demanglePrimitiveType(MangledName);
+}
+
+[[nodiscard]] inline ParseResult<bool> Demangler::demangleThrowSpecification(std::string_view& MangledName) {
     ParseScope Scope(*this);
     if (!Scope)
-        return {};
+        return ParseError::Budget;
     if (consumeFront(MangledName, "_E"))
         return true;
     if (consumeFront(MangledName, 'Z'))
         return false;
 
-    Error = true;
-    return false;
+    return ParseError::Invalid;
 }
 
-inline FunctionSignatureNode* Demangler::demangleFunctionType(std::string_view& MangledName, bool HasThisQuals) {
+[[nodiscard]] inline ParseResult<Node*> Demangler::demangleFunctionType(std::string_view& MangledName,
+                                                                        bool HasThisQuals) {
     ParseScope Scope(*this);
     if (!Scope)
-        return {};
-    FunctionSignatureNode* FTy = Arena.make<FunctionSignatureNode>();
+        return ParseError::Budget;
+    Node* FTy = Arena.make<FunctionSignatureNode>();
 
     if (HasThisQuals) {
-        FTy->Quals = demanglePointerExtQualifiers(MangledName);
-        FTy->RefQualifier = demangleFunctionRefQualifier(MangledName);
-        FTy->Quals = Qualifiers(FTy->Quals | demangleQualifiers(MangledName).first);
+        auto const QualsResult = demanglePointerExtQualifiers(MangledName);
+        if (!QualsResult)
+            return QualsResult.error();
+        FTy->type().Quals = *QualsResult;
+        FTy->signature().RefQualifier = demangleFunctionRefQualifier(MangledName);
+        auto const QualifiersResult = demangleQualifiers(MangledName);
+        if (!QualifiersResult)
+            return QualifiersResult.error();
+        FTy->type().Quals = Qualifiers(FTy->type().Quals | (*QualifiersResult).first);
     }
 
     // Fields that appear on both member and non-member functions.
-    FTy->CallConvention = demangleCallingConvention(MangledName);
+    auto const CallConventionResult = demangleCallingConvention(MangledName);
+    if (!CallConventionResult)
+        return CallConventionResult.error();
+    FTy->signature().CallConvention = *CallConventionResult;
 
     // <return-type> ::= <type>
     //               ::= @ # structors (they have no declared return type)
     bool IsStructor = consumeFront(MangledName, '@');
-    if (!IsStructor)
-        FTy->ReturnType = demangleType(MangledName, QualifierMangleMode::Result);
+    if (!IsStructor) {
+        auto const ReturnTypeResult = demangleType(MangledName, QualifierMangleMode::Result);
+        if (!ReturnTypeResult)
+            return ReturnTypeResult.error();
+        FTy->signature().ReturnType = *ReturnTypeResult;
+    }
 
-    FTy->Params = demangleFunctionParameterList(MangledName, FTy->IsVariadic);
+    auto const ParamsResult = demangleFunctionParameterList(MangledName, FTy->signature().IsVariadic);
+    if (!ParamsResult)
+        return ParamsResult.error();
+    FTy->signature().Params = *ParamsResult;
 
-    FTy->IsNoexcept = demangleThrowSpecification(MangledName);
+    auto const IsNoexceptResult = demangleThrowSpecification(MangledName);
+    if (!IsNoexceptResult)
+        return IsNoexceptResult.error();
+    FTy->signature().IsNoexcept = *IsNoexceptResult;
 
     return FTy;
 }
 
-inline FunctionSymbolNode* Demangler::demangleFunctionEncoding(std::string_view& MangledName) {
+[[nodiscard]] inline ParseResult<Node*> Demangler::demangleFunctionEncoding(std::string_view& MangledName) {
     ParseScope Scope(*this);
     if (!Scope)
-        return {};
+        return ParseError::Budget;
     FuncClass ExtraFlags = FC_None;
     if (consumeFront(MangledName, "$$J0"))
         ExtraFlags = FC_ExternC;
 
     if (MangledName.empty()) {
-        Error = true;
-        return nullptr;
+        return ParseError::Invalid;
     }
 
-    FuncClass FC = demangleFunctionClass(MangledName);
+    auto const FCResult = demangleFunctionClass(MangledName);
+    if (!FCResult)
+        return FCResult.error();
+    FuncClass FC = *FCResult;
     FC = FuncClass(ExtraFlags | FC);
 
-    FunctionSignatureNode* FSN = nullptr;
-    ThunkSignatureNode* TTN = nullptr;
+    Node* FSN = nullptr;
+    Node* TTN = nullptr;
     if (FC & FC_StaticThisAdjust) {
         TTN = Arena.make<ThunkSignatureNode>();
-        TTN->ThisAdjust.StaticOffset = demangleSigned(MangledName);
+        auto const StaticOffsetResult = demangleSigned(MangledName);
+        if (!StaticOffsetResult)
+            return StaticOffsetResult.error();
+        TTN->as<ThunkSignatureNode>().ThisAdjust.StaticOffset = *StaticOffsetResult;
     }
     else if (FC & FC_VirtualThisAdjust) {
         TTN = Arena.make<ThunkSignatureNode>();
         if (FC & FC_VirtualThisAdjustEx) {
-            TTN->ThisAdjust.VBPtrOffset = demangleSigned(MangledName);
-            TTN->ThisAdjust.VBOffsetOffset = demangleSigned(MangledName);
+            auto const VBPtrOffsetResult = demangleSigned(MangledName);
+            if (!VBPtrOffsetResult)
+                return VBPtrOffsetResult.error();
+            TTN->as<ThunkSignatureNode>().ThisAdjust.VBPtrOffset = *VBPtrOffsetResult;
+            auto const VBOffsetOffsetResult = demangleSigned(MangledName);
+            if (!VBOffsetOffsetResult)
+                return VBOffsetOffsetResult.error();
+            TTN->as<ThunkSignatureNode>().ThisAdjust.VBOffsetOffset = *VBOffsetOffsetResult;
         }
-        TTN->ThisAdjust.VtordispOffset = demangleSigned(MangledName);
-        TTN->ThisAdjust.StaticOffset = demangleSigned(MangledName);
+        auto const VtordispOffsetResult = demangleSigned(MangledName);
+        if (!VtordispOffsetResult)
+            return VtordispOffsetResult.error();
+        TTN->as<ThunkSignatureNode>().ThisAdjust.VtordispOffset = *VtordispOffsetResult;
+        auto const StaticOffsetResult = demangleSigned(MangledName);
+        if (!StaticOffsetResult)
+            return StaticOffsetResult.error();
+        TTN->as<ThunkSignatureNode>().ThisAdjust.StaticOffset = *StaticOffsetResult;
     }
 
     if (FC & FC_NoParameterList) {
@@ -2279,47 +2323,48 @@ inline FunctionSymbolNode* Demangler::demangleFunctionEncoding(std::string_view&
     }
     else {
         bool HasThisQuals = !(FC & (FC_Global | FC_Static));
-        FSN = demangleFunctionType(MangledName, HasThisQuals);
+        auto const FSNResult = demangleFunctionType(MangledName, HasThisQuals);
+        if (!FSNResult)
+            return FSNResult.error();
+        FSN = *FSNResult;
     }
-
-    if (Error)
-        return nullptr;
 
     if (TTN) {
-        *static_cast<FunctionSignatureNode*>(TTN) = *FSN;
+        TTN->signature() = FSN->signature();
         FSN = TTN;
     }
-    FSN->FunctionClass = FC;
+    FSN->signature().FunctionClass = FC;
 
-    FunctionSymbolNode* Symbol = Arena.make<FunctionSymbolNode>();
-    Symbol->Signature = FSN;
+    Node* Symbol = Arena.make<FunctionSymbolNode>();
+    Symbol->as<FunctionSymbolNode>().Signature = FSN;
     return Symbol;
 }
 
-inline CustomTypeNode* Demangler::demangleCustomType(std::string_view& MangledName) {
+[[nodiscard]] inline ParseResult<Node*> Demangler::demangleCustomType(std::string_view& MangledName) {
     ParseScope Scope(*this);
     if (!Scope)
-        return {};
+        return ParseError::Budget;
     if (!(startsWith(MangledName, '?'))) {
-        Error = true;
-        return {};
+        return ParseError::Invalid;
     }
     MangledName.remove_prefix(1);
 
-    CustomTypeNode* CTN = Arena.make<CustomTypeNode>();
-    CTN->Identifier = demangleUnqualifiedTypeName(MangledName, /*Memorize=*/true);
+    Node* CTN = Arena.make<CustomTypeNode>();
+    auto const IdentifierResult = demangleUnqualifiedTypeName(MangledName, /*Memorize=*/true);
+    if (!IdentifierResult)
+        return IdentifierResult.error();
+    CTN->as<CustomTypeNode>().Identifier = *IdentifierResult;
     if (!consumeFront(MangledName, '@'))
-        Error = true;
-    if (Error)
-        return nullptr;
+        return ParseError::Invalid;
+
     return CTN;
 }
 
 // Reads a primitive type.
-inline PrimitiveTypeNode* Demangler::demanglePrimitiveType(std::string_view& MangledName) {
+[[nodiscard]] inline ParseResult<Node*> Demangler::demanglePrimitiveType(std::string_view& MangledName) {
     ParseScope Scope(*this);
     if (!Scope)
-        return {};
+        return ParseError::Budget;
     if (consumeFront(MangledName, "$$T"))
         return Arena.make<PrimitiveTypeNode>(PrimitiveKind::Nullptr);
 
@@ -2353,8 +2398,7 @@ inline PrimitiveTypeNode* Demangler::demanglePrimitiveType(std::string_view& Man
         return Arena.make<PrimitiveTypeNode>(PrimitiveKind::Ldouble);
     case '_': {
         if (MangledName.empty()) {
-            Error = true;
-            return nullptr;
+            return ParseError::Invalid;
         }
         const char F = MangledName.front();
         MangledName.remove_prefix(1);
@@ -2381,15 +2425,14 @@ inline PrimitiveTypeNode* Demangler::demanglePrimitiveType(std::string_view& Man
         break;
     }
     }
-    Error = true;
-    return nullptr;
+    return ParseError::Invalid;
 }
 
-inline TagTypeNode* Demangler::demangleClassType(std::string_view& MangledName) {
+[[nodiscard]] inline ParseResult<Node*> Demangler::demangleClassType(std::string_view& MangledName) {
     ParseScope Scope(*this);
     if (!Scope)
-        return {};
-    TagTypeNode* TT = nullptr;
+        return ParseError::Budget;
+    Node* TT = nullptr;
 
     char const F = popFront(MangledName);
     switch (F) {
@@ -2404,89 +2447,116 @@ inline TagTypeNode* Demangler::demangleClassType(std::string_view& MangledName) 
         break;
     case 'W':
         if (!consumeFront(MangledName, '4')) {
-            Error = true;
-            return nullptr;
+            return ParseError::Invalid;
         }
         TT = Arena.make<TagTypeNode>(TagKind::Enum);
         break;
     default:
-        if (!(false)) {
-            Error = true;
-            return {};
-        }
+        return ParseError::Invalid;
     }
 
-    TT->QualifiedName = demangleFullyQualifiedTypeName(MangledName);
+    auto const QualifiedNameResult = demangleFullyQualifiedTypeName(MangledName);
+    if (!QualifiedNameResult)
+        return QualifiedNameResult.error();
+    TT->as<TagTypeNode>().QualifiedName = *QualifiedNameResult;
     return TT;
 }
 
 // <pointer-type> ::= E? <pointer-cvr-qualifiers> <ext-qualifiers> <type>
 //                       # the E is required for 64-bit non-static pointers
-inline PointerTypeNode* Demangler::demanglePointerType(std::string_view& MangledName) {
+[[nodiscard]] inline ParseResult<Node*> Demangler::demanglePointerType(std::string_view& MangledName) {
     ParseScope Scope(*this);
     if (!Scope)
-        return {};
-    PointerTypeNode* Pointer = Arena.make<PointerTypeNode>();
+        return ParseError::Budget;
+    Node* Pointer = Arena.make<PointerTypeNode>();
 
-    std::tie(Pointer->Quals, Pointer->Affinity) = demanglePointerCVQualifiers(MangledName);
+    std::tie(Pointer->type().Quals, Pointer->as<PointerTypeNode>().Affinity) = demanglePointerCVQualifiers(MangledName);
 
     if (consumeFront(MangledName, "6")) {
-        Pointer->Pointee = demangleFunctionType(MangledName, false);
+        auto const PointeeResult = demangleFunctionType(MangledName, false);
+        if (!PointeeResult)
+            return PointeeResult.error();
+        Pointer->as<PointerTypeNode>().Pointee = *PointeeResult;
         return Pointer;
     }
 
-    Qualifiers ExtQuals = demanglePointerExtQualifiers(MangledName);
-    Pointer->Quals = Qualifiers(Pointer->Quals | ExtQuals);
+    auto const ExtQualsResult = demanglePointerExtQualifiers(MangledName);
+    if (!ExtQualsResult)
+        return ExtQualsResult.error();
+    Qualifiers ExtQuals = *ExtQualsResult;
+    Pointer->type().Quals = Qualifiers(Pointer->type().Quals | ExtQuals);
 
-    Pointer->PointerAuthQualifier = createPointerAuthQualifier(MangledName);
+    auto const PointerAuthQualifierResult = createPointerAuthQualifier(MangledName);
+    if (!PointerAuthQualifierResult)
+        return PointerAuthQualifierResult.error();
+    Pointer->as<PointerTypeNode>().PointerAuthQualifier = *PointerAuthQualifierResult;
 
-    Pointer->Pointee = demangleType(MangledName, QualifierMangleMode::Mangle);
+    auto const PointeeResult = demangleType(MangledName, QualifierMangleMode::Mangle);
+    if (!PointeeResult)
+        return PointeeResult.error();
+    Pointer->as<PointerTypeNode>().Pointee = *PointeeResult;
     return Pointer;
 }
 
-inline PointerTypeNode* Demangler::demangleMemberPointerType(std::string_view& MangledName) {
+[[nodiscard]] inline ParseResult<Node*> Demangler::demangleMemberPointerType(std::string_view& MangledName) {
     ParseScope Scope(*this);
     if (!Scope)
-        return {};
-    PointerTypeNode* Pointer = Arena.make<PointerTypeNode>();
+        return ParseError::Budget;
+    Node* Pointer = Arena.make<PointerTypeNode>();
 
-    std::tie(Pointer->Quals, Pointer->Affinity) = demanglePointerCVQualifiers(MangledName);
-    if (!(Pointer->Affinity == PointerAffinity::Pointer)) {
-        Error = true;
-        return {};
+    std::tie(Pointer->type().Quals, Pointer->as<PointerTypeNode>().Affinity) = demanglePointerCVQualifiers(MangledName);
+    if (Pointer->as<PointerTypeNode>().Affinity != PointerAffinity::Pointer) {
+        return ParseError::Invalid;
     }
 
-    Qualifiers ExtQuals = demanglePointerExtQualifiers(MangledName);
-    Pointer->Quals = Qualifiers(Pointer->Quals | ExtQuals);
+    auto const ExtQualsResult = demanglePointerExtQualifiers(MangledName);
+    if (!ExtQualsResult)
+        return ExtQualsResult.error();
+    Qualifiers ExtQuals = *ExtQualsResult;
+    Pointer->type().Quals = Qualifiers(Pointer->type().Quals | ExtQuals);
 
     // isMemberPointer() only returns true if there is at least one character
     // after the qualifiers.
     if (consumeFront(MangledName, "8")) {
-        Pointer->ClassParent = demangleFullyQualifiedTypeName(MangledName);
-        Pointer->Pointee = demangleFunctionType(MangledName, true);
+        auto const ClassParentResult = demangleFullyQualifiedTypeName(MangledName);
+        if (!ClassParentResult)
+            return ClassParentResult.error();
+        Pointer->as<PointerTypeNode>().ClassParent = *ClassParentResult;
+        auto const PointeeResult = demangleFunctionType(MangledName, true);
+        if (!PointeeResult)
+            return PointeeResult.error();
+        Pointer->as<PointerTypeNode>().Pointee = *PointeeResult;
     }
     else {
         Qualifiers PointeeQuals = Q_None;
         bool IsMember = false;
-        std::tie(PointeeQuals, IsMember) = demangleQualifiers(MangledName);
-        if (!(IsMember || Error)) {
-            Error = true;
-            return {};
+        auto const QualifiersResult = demangleQualifiers(MangledName);
+        if (!QualifiersResult)
+            return QualifiersResult.error();
+        std::tie(PointeeQuals, IsMember) = *QualifiersResult;
+        if (!IsMember) {
+            return ParseError::Invalid;
         }
-        Pointer->ClassParent = demangleFullyQualifiedTypeName(MangledName);
+        auto const ClassParentResult = demangleFullyQualifiedTypeName(MangledName);
+        if (!ClassParentResult)
+            return ClassParentResult.error();
+        Pointer->as<PointerTypeNode>().ClassParent = *ClassParentResult;
 
-        Pointer->Pointee = demangleType(MangledName, QualifierMangleMode::Drop);
-        if (Pointer->Pointee)
-            Pointer->Pointee->Quals = PointeeQuals;
+        auto const PointeeResult = demangleType(MangledName, QualifierMangleMode::Drop);
+        if (!PointeeResult)
+            return PointeeResult.error();
+        Pointer->as<PointerTypeNode>().Pointee = *PointeeResult;
+        if (Pointer->as<PointerTypeNode>().Pointee)
+            Pointer->as<PointerTypeNode>().Pointee->type().Quals = PointeeQuals;
     }
 
     return Pointer;
 }
 
-inline Qualifiers Demangler::demanglePointerExtQualifiers(std::string_view& MangledName) {
+[[nodiscard]] inline ParseResult<Qualifiers> Demangler::demanglePointerExtQualifiers(std::string_view& MangledName) {
     ParseScope Scope(*this);
     if (!Scope)
-        return {};
+        return ParseError::Budget;
     Qualifiers Quals = Q_None;
     if (consumeFront(MangledName, 'E'))
         Quals = Qualifiers(Quals | Q_Pointer64);
@@ -2498,13 +2568,13 @@ inline Qualifiers Demangler::demanglePointerExtQualifiers(std::string_view& Mang
     return Quals;
 }
 
-inline std::optional<PointerAuthQualifierNode::ArgArray> Demangler::demanglePointerAuthQualifier(
-    std::string_view& MangledName) {
+[[nodiscard]] inline ParseResult<std::optional<PointerAuthQualifierNode::ArgArray>>
+Demangler::demanglePointerAuthQualifier(std::string_view& MangledName) {
     ParseScope Scope(*this);
     if (!Scope)
-        return {};
+        return ParseError::Budget;
     if (!consumeFront(MangledName, "__ptrauth"))
-        return std::nullopt;
+        return std::optional<PointerAuthQualifierNode::ArgArray>{};
 
     constexpr unsigned NumArgs = PointerAuthQualifierNode::NumArgs;
     PointerAuthQualifierNode::ArgArray Array;
@@ -2512,100 +2582,113 @@ inline std::optional<PointerAuthQualifierNode::ArgArray> Demangler::demanglePoin
     for (unsigned I = 0; I < NumArgs; ++I) {
         bool IsNegative = false;
         uint64_t Value = 0;
-        std::tie(Value, IsNegative) = demangleNumber(MangledName);
-        if (Error || IsNegative) {
-            Error = true;
-            return std::nullopt;
+        auto const NumberResult = demangleNumber(MangledName);
+        if (!NumberResult)
+            return NumberResult.error();
+        std::tie(Value, IsNegative) = *NumberResult;
+        if (IsNegative) {
+            return ParseError::Invalid;
         }
 
         Array[I] = Value;
     }
 
-    return Array;
+    return std::optional{Array};
 }
 
-inline PointerAuthQualifierNode* Demangler::createPointerAuthQualifier(std::string_view& MangledName) {
+[[nodiscard]] inline ParseResult<Node*> Demangler::createPointerAuthQualifier(std::string_view& MangledName) {
     ParseScope Scope(*this);
     if (!Scope)
-        return {};
+        return ParseError::Budget;
     constexpr unsigned NumArgs = PointerAuthQualifierNode::NumArgs;
-    std::optional<PointerAuthQualifierNode::ArgArray> Vals = demanglePointerAuthQualifier(MangledName);
+    auto const ValsResult = demanglePointerAuthQualifier(MangledName);
+    if (!ValsResult)
+        return ValsResult.error();
+    std::optional<PointerAuthQualifierNode::ArgArray> Vals = *ValsResult;
 
     if (!Vals)
         return nullptr;
 
-    PointerAuthQualifierNode* PtrAuthQual = Arena.make<PointerAuthQualifierNode>();
-    NodeArrayNode* Array = Arena.make<NodeArrayNode>();
-    PtrAuthQual->Components = Array;
-    Array->Nodes.resize(NumArgs);
+    Node* PtrAuthQual = Arena.make<PointerAuthQualifierNode>();
+    Node* Array = Arena.make<NodeArrayNode>();
+    PtrAuthQual->as<PointerAuthQualifierNode>().Components = Array;
+    Array->as<NodeArrayNode>().Nodes.resize(NumArgs);
 
     for (unsigned I = 0; I < NumArgs; ++I)
-        Array->Nodes[I] = Arena.make<IntegerLiteralNode>((*Vals)[I], false);
+        Array->as<NodeArrayNode>().Nodes[I] = Arena.make<IntegerLiteralNode>((*Vals)[I], false);
 
     return PtrAuthQual;
 }
 
-inline ArrayTypeNode* Demangler::demangleArrayType(std::string_view& MangledName) {
+[[nodiscard]] inline ParseResult<Node*> Demangler::demangleArrayType(std::string_view& MangledName) {
     ParseScope Scope(*this);
     if (!Scope)
-        return {};
+        return ParseError::Budget;
     if (!(MangledName.starts_with('Y'))) {
-        Error = true;
-        return {};
+        return ParseError::Invalid;
     }
     MangledName.remove_prefix(1);
 
     uint64_t Rank = 0;
     bool IsNegative = false;
-    std::tie(Rank, IsNegative) = demangleNumber(MangledName);
-    if (Error || IsNegative || Rank == 0 || Rank > MangledName.size()) {
-        Error = true;
-        return nullptr;
+    auto const NumberResult = demangleNumber(MangledName);
+    if (!NumberResult)
+        return NumberResult.error();
+    std::tie(Rank, IsNegative) = *NumberResult;
+    if (IsNegative || Rank == 0 || Rank > MangledName.size()) {
+        return ParseError::Invalid;
     }
 
-    ArrayTypeNode* ATy = Arena.make<ArrayTypeNode>();
+    Node* ATy = Arena.make<ArrayTypeNode>();
     auto* Dimensions = Arena.make<NodeArrayNode>();
 
     for (uint64_t I = 0; I < Rank; ++I) {
         uint64_t D = 0;
-        std::tie(D, IsNegative) = demangleNumber(MangledName);
-        if (Error || IsNegative) {
-            Error = true;
-            return nullptr;
+        auto const NumberResult = demangleNumber(MangledName);
+        if (!NumberResult)
+            return NumberResult.error();
+        std::tie(D, IsNegative) = *NumberResult;
+        if (IsNegative) {
+            return ParseError::Invalid;
         }
-        Dimensions->Nodes.push_back(Arena.make<IntegerLiteralNode>(D, IsNegative));
+        Dimensions->as<NodeArrayNode>().Nodes.push_back(Arena.make<IntegerLiteralNode>(D, IsNegative));
     }
-    ATy->Dimensions = Dimensions;
+    ATy->as<ArrayTypeNode>().Dimensions = Dimensions;
 
     if (consumeFront(MangledName, "$$C")) {
         bool IsMember = false;
-        std::tie(ATy->Quals, IsMember) = demangleQualifiers(MangledName);
+        auto const QualifiersResult = demangleQualifiers(MangledName);
+        if (!QualifiersResult)
+            return QualifiersResult.error();
+        std::tie(ATy->type().Quals, IsMember) = *QualifiersResult;
         if (IsMember) {
-            Error = true;
-            return nullptr;
+            return ParseError::Invalid;
         }
     }
 
-    ATy->ElementType = demangleType(MangledName, QualifierMangleMode::Drop);
+    auto const ElementTypeResult = demangleType(MangledName, QualifierMangleMode::Drop);
+    if (!ElementTypeResult)
+        return ElementTypeResult.error();
+    ATy->as<ArrayTypeNode>().ElementType = *ElementTypeResult;
     return ATy;
 }
 
 // Reads a function's parameters.
-inline NodeArrayNode* Demangler::demangleFunctionParameterList(std::string_view& MangledName, bool& IsVariadic) {
+[[nodiscard]] inline ParseResult<Node*> Demangler::demangleFunctionParameterList(std::string_view& MangledName,
+                                                                                 bool& IsVariadic) {
     ParseScope Scope(*this);
     if (!Scope)
-        return {};
+        return ParseError::Budget;
     // Empty parameter list.
     if (consumeFront(MangledName, 'X'))
         return nullptr;
 
     std::vector<Node*> Params;
-    while (!Error && !startsWith(MangledName, '@') && !startsWith(MangledName, 'Z')) {
+    while (!startsWith(MangledName, '@') && !startsWith(MangledName, 'Z')) {
         if (startsWithDigit(MangledName)) {
             size_t N = MangledName[0] - '0';
             if (N >= Backrefs.FunctionParamCount) {
-                Error = true;
-                return nullptr;
+                return ParseError::Invalid;
             }
             MangledName.remove_prefix(1);
 
@@ -2615,16 +2698,16 @@ inline NodeArrayNode* Demangler::demangleFunctionParameterList(std::string_view&
 
         size_t OldSize = MangledName.size();
 
-        TypeNode* TN = demangleType(MangledName, QualifierMangleMode::Drop);
-        if (!TN || Error)
-            return nullptr;
+        auto const TNResult = demangleType(MangledName, QualifierMangleMode::Drop);
+        if (!TNResult)
+            return TNResult.error();
+        Node* TN = *TNResult;
 
         Params.push_back(TN);
 
         size_t CharsConsumed = OldSize - MangledName.size();
-        if (!(CharsConsumed != 0)) {
-            Error = true;
-            return {};
+        if (CharsConsumed == 0) {
+            return ParseError::Invalid;
         }
 
         // Single-letter types are ignored for backreferences because memorizing
@@ -2633,11 +2716,8 @@ inline NodeArrayNode* Demangler::demangleFunctionParameterList(std::string_view&
             Backrefs.FunctionParams[Backrefs.FunctionParamCount++] = TN;
     }
 
-    if (Error)
-        return nullptr;
-
-    NodeArrayNode* NA = Arena.make<NodeArrayNode>();
-    NA->Nodes = std::move(Params);
+    Node* NA = Arena.make<NodeArrayNode>();
+    NA->as<NodeArrayNode>().Nodes = std::move(Params);
     // A non-empty parameter list is terminated by either 'Z' (variadic) parameter
     // list or '@' (non variadic).  Careful not to consume "@Z", as in that case
     // the following Z could be a throw specifier.
@@ -2649,14 +2729,43 @@ inline NodeArrayNode* Demangler::demangleFunctionParameterList(std::string_view&
         return NA;
     }
 
-    Error = true;
-    return {};
+    return ParseError::Invalid;
 }
 
-inline NodeArrayNode* Demangler::demangleTemplateParameterList(std::string_view& MangledName) {
+[[nodiscard]] inline ParseResult<Parsed> Demangler::parseThunkOffsets(std::string_view& MangledName, char Specifier,
+                                                                      TemplateParameterReferenceNode& Ref) {
+    int Count{};
+    switch (Specifier) {
+    case '1':
+        return Parsed{};
+    case 'H':
+        Count = 1;
+        break;
+    case 'I':
+    case 'F':
+        Count = 2;
+        break;
+    case 'J':
+    case 'G':
+        Count = 3;
+        break;
+    default:
+        return ParseError::Invalid;
+    }
+    for (int I = 0; I < Count; ++I) {
+        auto const Offset = demangleSigned(MangledName);
+        if (!Offset)
+            return Offset.error();
+        Ref.ThunkOffsets[I] = *Offset;
+    }
+    Ref.ThunkOffsetCount = Count;
+    return Parsed{};
+}
+
+[[nodiscard]] inline ParseResult<Node*> Demangler::demangleTemplateParameterList(std::string_view& MangledName) {
     ParseScope Scope(*this);
     if (!Scope)
-        return {};
+        return ParseError::Budget;
     std::vector<Node*> Params;
 
     while (!startsWith(MangledName, '@')) {
@@ -2675,29 +2784,38 @@ inline NodeArrayNode* Demangler::demangleTemplateParameterList(std::string_view&
             // The deduced type of the auto NTTP parameter isn't printed so
             // we want to ignore the AST created from demangling the type.
             // The unused AST is still owned by the parser and destroyed on return.
-            (void)demangleType(MangledName, QualifierMangleMode::Drop);
-            if (Error)
-                return nullptr;
+            auto const TypeResult = demangleType(MangledName, QualifierMangleMode::Drop);
+            if (!TypeResult)
+                return TypeResult.error();
         }
 
-        TemplateParameterReferenceNode* TPRN = nullptr;
         if (consumeFront(MangledName, "$$Y")) {
             // Template alias
-            TP = demangleFullyQualifiedTypeName(MangledName);
+            auto const TPResult = demangleFullyQualifiedTypeName(MangledName);
+            if (!TPResult)
+                return TPResult.error();
+            TP = *TPResult;
         }
         else if (consumeFront(MangledName, "$$B")) {
             // Array
-            TP = demangleType(MangledName, QualifierMangleMode::Drop);
+            auto const TPResult = demangleType(MangledName, QualifierMangleMode::Drop);
+            if (!TPResult)
+                return TPResult.error();
+            TP = *TPResult;
         }
         else if (consumeFront(MangledName, "$$C")) {
             // Type has qualifiers.
-            TP = demangleType(MangledName, QualifierMangleMode::Mangle);
+            auto const TPResult = demangleType(MangledName, QualifierMangleMode::Mangle);
+            if (!TPResult)
+                return TPResult.error();
+            TP = *TPResult;
         }
         else if (startsWith(MangledName, "$1", "1", !IsAutoNTTP) || startsWith(MangledName, "$H", "H", !IsAutoNTTP) ||
                  startsWith(MangledName, "$I", "I", !IsAutoNTTP) || startsWith(MangledName, "$J", "J", !IsAutoNTTP)) {
             // Pointer to member
-            TP = TPRN = Arena.make<TemplateParameterReferenceNode>();
-            TPRN->IsMemberPointer = true;
+            TP = Arena.make<TemplateParameterReferenceNode>();
+            auto& Ref = TP->as<TemplateParameterReferenceNode>();
+            Ref.IsMemberPointer = true;
 
             if (!IsAutoNTTP)
                 MangledName.remove_prefix(1); // Remove leading '$'
@@ -2708,44 +2826,40 @@ inline NodeArrayNode* Demangler::demangleTemplateParameterList(std::string_view&
             // J - unspecified inheritance  <name> <number> <number> <number>
             char InheritanceSpecifier = MangledName.front();
             MangledName.remove_prefix(1);
-            SymbolNode* S = nullptr;
+            Node* S = nullptr;
             if (startsWith(MangledName, '?')) {
-                S = parse(MangledName);
-                if (Error || !S->Name) {
-                    Error = true;
-                    return nullptr;
+                auto const SResult = parse(MangledName);
+                if (!SResult)
+                    return SResult.error();
+                S = *SResult;
+                if (!S->symbol().Name) {
+                    return ParseError::Invalid;
                 }
-                memorizeIdentifier(S->Name->getUnqualifiedIdentifier());
+                auto const MemorizeIdentifierResult = memorizeIdentifier(S->symbol().Name->getUnqualifiedIdentifier());
+                if (!MemorizeIdentifierResult)
+                    return MemorizeIdentifierResult.error();
             }
 
-            switch (InheritanceSpecifier) {
-            case 'J':
-                TPRN->ThunkOffsets[TPRN->ThunkOffsetCount++] = demangleSigned(MangledName);
-                [[fallthrough]];
-            case 'I':
-                TPRN->ThunkOffsets[TPRN->ThunkOffsetCount++] = demangleSigned(MangledName);
-                [[fallthrough]];
-            case 'H':
-                TPRN->ThunkOffsets[TPRN->ThunkOffsetCount++] = demangleSigned(MangledName);
-                [[fallthrough]];
-            case '1':
-                break;
-            default:
-                Error = true;
-                return {};
-            }
-            TPRN->Affinity = PointerAffinity::Pointer;
-            TPRN->Symbol = S;
+            auto const Offsets = parseThunkOffsets(MangledName, InheritanceSpecifier, Ref);
+            if (!Offsets)
+                return Offsets.error();
+            Ref.Affinity = PointerAffinity::Pointer;
+            Ref.Symbol = S;
         }
         else if (startsWith(MangledName, "$E?")) {
             consumeFront(MangledName, "$E");
             // Reference to symbol
-            TP = TPRN = Arena.make<TemplateParameterReferenceNode>();
-            TPRN->Symbol = parse(MangledName);
-            TPRN->Affinity = PointerAffinity::Reference;
+            TP = Arena.make<TemplateParameterReferenceNode>();
+            auto& Ref = TP->as<TemplateParameterReferenceNode>();
+            auto const SymbolResult = parse(MangledName);
+            if (!SymbolResult)
+                return SymbolResult.error();
+            Ref.Symbol = *SymbolResult;
+            Ref.Affinity = PointerAffinity::Reference;
         }
         else if (startsWith(MangledName, "$F", "F", !IsAutoNTTP) || startsWith(MangledName, "$G", "G", !IsAutoNTTP)) {
-            TP = TPRN = Arena.make<TemplateParameterReferenceNode>();
+            TP = Arena.make<TemplateParameterReferenceNode>();
+            auto& Ref = TP->as<TemplateParameterReferenceNode>();
 
             // Data member pointer.
             if (!IsAutoNTTP)
@@ -2753,52 +2867,39 @@ inline NodeArrayNode* Demangler::demangleTemplateParameterList(std::string_view&
             char InheritanceSpecifier = MangledName.front();
             MangledName.remove_prefix(1);
 
-            switch (InheritanceSpecifier) {
-            case 'G':
-                TPRN->ThunkOffsets[TPRN->ThunkOffsetCount++] = demangleSigned(MangledName);
-                [[fallthrough]];
-            case 'F':
-                TPRN->ThunkOffsets[TPRN->ThunkOffsetCount++] = demangleSigned(MangledName);
-                TPRN->ThunkOffsets[TPRN->ThunkOffsetCount++] = demangleSigned(MangledName);
-                break;
-            default:
-                Error = true;
-                return {};
-            }
-            TPRN->IsMemberPointer = true;
+            auto const Offsets = parseThunkOffsets(MangledName, InheritanceSpecifier, Ref);
+            if (!Offsets)
+                return Offsets.error();
+            Ref.IsMemberPointer = true;
         }
+
         else if (consumeFront(MangledName, "$0", "0", !IsAutoNTTP)) {
             // Integral non-type template parameter
             bool IsNegative = false;
             uint64_t Value = 0;
-            std::tie(Value, IsNegative) = demangleNumber(MangledName);
+            auto const NumberResult = demangleNumber(MangledName);
+            if (!NumberResult)
+                return NumberResult.error();
+            std::tie(Value, IsNegative) = *NumberResult;
 
             TP = Arena.make<IntegerLiteralNode>(Value, IsNegative);
         }
         else {
-            TP = demangleType(MangledName, QualifierMangleMode::Drop);
+            auto const TPResult = demangleType(MangledName, QualifierMangleMode::Drop);
+            if (!TPResult)
+                return TPResult.error();
+            TP = *TPResult;
         }
-        if (Error)
-            return nullptr;
 
         Params.push_back(TP);
     }
 
-    // The loop above returns nullptr on Error.
-    if (!(!Error)) {
-        Error = true;
-        return {};
-    }
-
     // Template parameter lists cannot be variadic, so it can only be terminated
     // by @ (as opposed to 'Z' in the function parameter case).
-    if (!(startsWith(MangledName, '@'))) {
-        Error = true;
-        return {};
-    } // The above loop exits only on '@'.
-    consumeFront(MangledName, '@');
+    if (!consumeFront(MangledName, '@'))
+        return ParseError::Invalid;
     auto* Result = Arena.make<NodeArrayNode>();
-    Result->Nodes = std::move(Params);
+    Result->as<NodeArrayNode>().Nodes = std::move(Params);
     return Result;
 }
 

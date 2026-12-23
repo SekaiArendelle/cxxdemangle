@@ -2,10 +2,11 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 #pragma once
 
-#include "microsoft_parser.hpp"
+#include "microsoft/parser.hpp"
 
 #include <string>
 #include <string_view>
+#include <utility>
 
 namespace cxxdemangle::detail {
 
@@ -18,15 +19,14 @@ namespace cxxdemangle::detail {
 
     msvc::Demangler Parser;
     auto Remaining = Input;
-    auto const* AST = Parser.parse(Remaining);
-    if (Parser.Error || !AST || !Remaining.empty())
+    auto const AST = Parser.parse(Remaining);
+    if (!AST || !*AST || !Remaining.empty())
         return std::string(Input);
 
     msvc::OutputBuffer Output;
-    AST->output(Output, msvc::OF_Default);
-    if (Output.failed())
-        return std::string(Input);
-    return Output.take();
+    msvc::output(**AST, Output, msvc::OF_Default);
+    auto Result = Output.take();
+    return Result ? std::move(*Result) : std::string{Input};
 }
 
 } // namespace cxxdemangle::detail
